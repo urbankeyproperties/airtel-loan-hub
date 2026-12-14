@@ -15,6 +15,13 @@
       "when": 1797280942734,
       "tag": "0001_sticky_masque",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "5",
+      "when": 1797281733697,
+      "tag": "0002_loan_applications_repair",
+      "breakpoints": true
     }
   ]
 }
