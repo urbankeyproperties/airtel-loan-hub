@@ -27,4 +27,22 @@ export const users = mysqlTable("users", {
 export type User = typeof users.$inferSelect;
 export type InsertUser = typeof users.$inferInsert;
 
-// TODO: Add your tables here
+/**
+ * Loan applications submitted through the public application form.
+ * Personal details are stored only to review and follow up on the request.
+ */
+export const loanApplications = mysqlTable("loanApplications", {
+  id: int("id").autoincrement().primaryKey(),
+  reference: varchar("reference", { length: 32 }).notNull().unique(),
+  fullName: varchar("fullName", { length: 120 }).notNull(),
+  phone: varchar("phone", { length: 32 }).notNull(),
+  amount: int("amount").notNull(),
+  repaymentMonths: int("repaymentMonths").notNull(),
+  status: mysqlEnum("status", ["received", "reviewing", "approved", "declined"])
+    .default("received")
+    .notNull(),
+  createdAt: timestamp("createdAt").defaultNow().notNull(),
+});
+
+export type LoanApplicationRow = typeof loanApplications.$inferSelect;
+export type InsertLoanApplication = typeof loanApplications.$inferInsert;

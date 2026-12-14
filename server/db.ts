@@ -1,7 +1,7 @@
 import { and, eq, isNull } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/mysql2";
 import mysql from "mysql2/promise";
-import { InsertUser, users } from "../drizzle/schema";
+import { InsertLoanApplication, InsertUser, loanApplications, users } from "../drizzle/schema";
 import { ENV } from './_core/env';
 
 // The managed database closes a connection after about 340 seconds without
@@ -212,4 +212,12 @@ export async function updateUserTeamRole(
   return { updated: getAffectedRows(result) === 1 };
 }
 
-// TODO: add feature queries here as your schema grows.
+/**
+ * Stores a submitted loan application. Callers pass a validated payload and a
+ * unique reference; duplicate references surface as a database error.
+ */
+export async function createLoanApplication(application: InsertLoanApplication) {
+  const db = await getDb();
+  if (!db) throw new Error("Database is not available");
+  await db.insert(loanApplications).values(application);
+}
