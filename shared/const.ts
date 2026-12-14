@@ -1,37 +1,16 @@
-export const COOKIE_NAME = "webdev_app_session";
-export const ONE_YEAR_MS = 1000 * 60 * 60 * 24 * 365;
-export const AXIOS_TIMEOUT_MS = 30_000;
-export const UNAUTHED_ERR_MSG = 'Please login (10001)';
-export const NOT_ADMIN_ERR_MSG = 'You do not have required permission (10002)';
+export const SESSION_COOKIE = "airloan_session";
+export const SESSION_TTL_DAYS = 30;
+export const SESSION_TTL_MS = SESSION_TTL_DAYS * 24 * 60 * 60 * 1000;
 
-// One-time nonce cookie that binds an OAuth login to the browser that started
-// it. The `__Host-` prefix forces the cookie host-only (Secure, Path=/, no
-// Domain), so a sibling *.manus.space site cannot plant a matching value in a
-// victim's browser.
-export const OAUTH_STATE_COOKIE = "__Host-oauth_state";
+export const UNAUTHED_ERR_MSG = "Please sign in to continue (10001)";
+export const NOT_STAFF_ERR_MSG = "This area is for Airtel Loan Hub staff only (10002)";
 
-// `state` carries the callback redirect URI (used at token exchange) plus the
-// CSRF nonce. Defined here so the client encoder and server decoder never drift.
-export type OAuthState = { redirectUri: string; nonce?: string };
+/** Displayed on the sign-in screen so reviewers can try both roles. */
+export const DEMO_STAFF = { phone: "0700000000", pin: "2468", label: "Operations desk" } as const;
+export const DEMO_CUSTOMER = { phone: "0712345678", pin: "1234", label: "Demo customer" } as const;
 
-export const encodeOAuthState = (state: OAuthState): string =>
-  btoa(JSON.stringify(state));
-
-export const decodeOAuthState = (state: string): OAuthState => {
-  let decoded: string;
-  try {
-    decoded = atob(state);
-  } catch {
-    // Malformed base64 (e.g. attacker-supplied garbage). Return no nonce so the
-    // callback's CSRF guard rejects it with 403 — never throw, since the caller
-    // runs outside the request handler's try/catch.
-    return { redirectUri: "" };
-  }
-  try {
-    const parsed = JSON.parse(decoded);
-    if (parsed && typeof parsed.redirectUri === "string") return parsed;
-  } catch {
-    // Legacy links: `state` was a bare base64(redirectUri) with no nonce.
-  }
-  return { redirectUri: decoded };
-};
+export const BRAND = {
+  name: "Airtel Loan Hub",
+  red: "#E40000",
+  supportPhone: "100",
+} as const;

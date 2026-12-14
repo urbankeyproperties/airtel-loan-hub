@@ -1,8 +1,21 @@
-import { and, eq, isNull } from "drizzle-orm";
+import { randomBytes } from "node:crypto";
+import { and, desc, eq, gte, like, or, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/mysql2";
 import mysql from "mysql2/promise";
-import { InsertUser, users } from "../drizzle/schema";
-import { ENV } from './_core/env';
+import {
+  applicationEvents,
+  applications,
+  documents,
+  notifications,
+  repayments,
+  sessions,
+  users,
+  type Application,
+  type DocumentRow,
+} from "../drizzle/schema";
+import { buildSchedule, quoteLoan, validateLoanRequest, type ProductId } from "@shared/loan";
+import { canTransition, type LoanStatus } from "@shared/status";
+import type { SessionUser } from "./auth";
 
 // The managed database closes a connection after about 340 seconds without
 // traffic, and TCP keep-alive does not prevent it. Keep this pool when changing
@@ -17,8 +30,8 @@ function isConnectionLost(error: unknown): boolean {
 }
 
 function isReadStatement(query: unknown): boolean {
-  const sql = typeof query === "string" ? query : (query as { sql?: unknown } | null)?.sql;
-  return typeof sql === "string" && /^\s*(select|show)\b/i.test(sql);
+  const sqlText = typeof query === "string" ? query : (query as { sql?: unknown } | null)?.sql;
+  return typeof sqlText === "string" && /^\s*(select|show)\b/i.test(sqlText);
 }
 
 function createDb(uri: string) {
@@ -48,7 +61,10 @@ function createDb(uri: string) {
   return drizzle(pool);
 }
 
-let _db: ReturnType<typeof createDb> | null = null;
+type Db = ReturnType<typeof createDb>;
+type Tx = Db;
+
+let _db: Db | null = null;
 
 // Lazily create the drizzle instance so local tooling can run without a DB.
 export async function getDb() {
@@ -63,153 +79,680 @@ export async function getDb() {
   return _db;
 }
 
-function getAffectedRows(result: unknown): number {
-  const header = Array.isArray(result) ? result[0] : result;
-  const affectedRows = (header as { affectedRows?: unknown } | null)?.affectedRows;
-  return typeof affectedRows === "number" ? affectedRows : 0;
-}
-
-function isDuplicateEntryError(error: unknown): boolean {
-  let current: unknown = error;
-  for (let depth = 0; depth < 4 && current && typeof current === "object"; depth++) {
-    const candidate = current as { code?: unknown; errno?: unknown; cause?: unknown };
-    if (candidate.code === "ER_DUP_ENTRY" || candidate.errno === 1062) return true;
-    current = candidate.cause;
-  }
-  return false;
-}
-
-function safeDbErrorCode(error: unknown): string {
-  let current: unknown = error;
-  for (let depth = 0; depth < 4 && current && typeof current === "object"; depth++) {
-    const candidate = current as { code?: unknown; errno?: unknown; cause?: unknown };
-    if (typeof candidate.code === "string" && /^[A-Z0-9_]{1,40}$/.test(candidate.code)) {
-      return candidate.code;
-    }
-    if (typeof candidate.errno === "number" && Number.isInteger(candidate.errno)) {
-      return `ERRNO_${candidate.errno}`;
-    }
-    current = candidate.cause;
-  }
-  return "UNKNOWN";
-}
-
-function buildUserWrite(user: InsertUser): {
-  values: InsertUser;
-  updateSet: Record<string, unknown>;
-} {
-  if (!user.openId) {
-    throw new Error("User openId is required for upsert");
-  }
-
-  const values: InsertUser = {
-    openId: user.openId,
-  };
-  const updateSet: Record<string, unknown> = {};
-
-  const textFields = ["name", "email", "loginMethod", "teamRole"] as const;
-  type TextField = (typeof textFields)[number];
-
-  const assignNullable = (field: TextField) => {
-    const value = user[field];
-    if (value === undefined) return;
-    const normalized = value ?? null;
-    values[field] = normalized;
-    updateSet[field] = normalized;
-  };
-
-  textFields.forEach(assignNullable);
-
-  if (user.lastSignedIn !== undefined) {
-    values.lastSignedIn = user.lastSignedIn;
-    updateSet.lastSignedIn = user.lastSignedIn;
-  }
-  if (user.role !== undefined) {
-    values.role = user.role;
-    updateSet.role = user.role;
-  } else if (user.openId === ENV.ownerOpenId) {
-    values.role = 'admin';
-    updateSet.role = 'admin';
-  }
-
-  if (!values.lastSignedIn) {
-    values.lastSignedIn = new Date();
-  }
-
-  if (Object.keys(updateSet).length === 0) {
-    updateSet.lastSignedIn = new Date();
-  }
-
-  return { values, updateSet };
-}
-
-export async function upsertUser(user: InsertUser): Promise<void> {
-  const { values, updateSet } = buildUserWrite(user);
-  const db = await getDb();
-  if (!db) {
-    throw new Error("Database is not available");
-  }
-
-  try {
-    await db.insert(users).values(values).onDuplicateKeyUpdate({
-      set: updateSet,
-    });
-  } catch (error) {
-    console.error(`[Database] Failed to upsert user (${safeDbErrorCode(error)})`);
-    throw error;
-  }
-}
-
-// First-time JWT/Preview sync: insert only when absent so a concurrent OAuth or
-// first sync on another instance is never overwritten.
-export async function createUserIfAbsent(
-  user: InsertUser,
-): Promise<{ inserted: boolean }> {
-  const { values } = buildUserWrite(user);
-  const db = await getDb();
-  if (!db) {
-    throw new Error("Database is not available");
-  }
-  try {
-    await db.insert(users).values(values);
-    return { inserted: true };
-  } catch (error) {
-    if (isDuplicateEntryError(error)) {
-      return { inserted: false };
-    }
-    console.error(`[Database] Failed to create user (${safeDbErrorCode(error)})`);
-    throw error;
-  }
-}
-
-export async function getUserByOpenId(openId: string) {
-  const db = await getDb();
-  if (!db) {
-    console.warn("[Database] Cannot get user: database not available");
-    return undefined;
-  }
-
-  const result = await db.select().from(users).where(eq(users.openId, openId)).limit(1);
-
-  return result.length > 0 ? result[0] : undefined;
-}
-
-// Conditional role update: called only when teamRole changes or 401 clears it,
-// so unchanged refreshes never write DB or invalidate other instances' TTL.
-// The existing unique openId bounds this update to at most one row.
-export async function updateUserTeamRole(
-  openId: string,
-  expectedRole: string | null,
-  teamRole: string | null,
-  lastSignedIn: Date,
-): Promise<{ updated: boolean }> {
+async function requireDb(): Promise<Db> {
   const db = await getDb();
   if (!db) throw new Error("Database is not available");
-  const result = await db.update(users).set({ teamRole, lastSignedIn }).where(and(
-    eq(users.openId, openId),
-    expectedRole === null ? isNull(users.teamRole) : eq(users.teamRole, expectedRole),
-  ));
-  return { updated: getAffectedRows(result) === 1 };
+  return db;
 }
 
-// TODO: add feature queries here as your schema grows.
+function insertId(result: unknown): number {
+  const header = Array.isArray(result) ? result[0] : result;
+  const id = (header as { insertId?: unknown } | null)?.insertId;
+  return typeof id === "number" ? id : 0;
+}
+
+const REFERENCE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+
+export function generateReference(): string {
+  const bytes = randomBytes(8);
+  let code = "";
+  for (let index = 0; index < 8; index += 1) {
+    code += REFERENCE_ALPHABET[bytes[index] % REFERENCE_ALPHABET.length];
+  }
+  return `AL-${code}`;
+}
+
+/* ------------------------------------------------------------------ */
+/* Users & sessions                                                     */
+/* ------------------------------------------------------------------ */
+
+export async function findUserByPhone(phone: string) {
+  const db = await requireDb();
+  const rows = await db.select().from(users).where(eq(users.phone, phone)).limit(1);
+  return rows[0];
+}
+
+export async function findUserById(id: number) {
+  const db = await requireDb();
+  const rows = await db.select().from(users).where(eq(users.id, id)).limit(1);
+  return rows[0];
+}
+
+export async function createUser(input: {
+  phone: string;
+  fullName: string;
+  pinHash: string;
+  role: "customer" | "staff";
+  creditScore: number;
+  creditLimit: number;
+  walletBalance: number;
+  monthlyInflow: number;
+  tenureMonths: number;
+}) {
+  const db = await requireDb();
+  const result = await db.insert(users).values(input);
+  return insertId(result);
+}
+
+export async function createSession(userId: number, token: string, expiresAt: Date) {
+  const db = await requireDb();
+  await db.insert(sessions).values({ userId, token, expiresAt });
+}
+
+export async function findSessionUser(token: string): Promise<SessionUser | null> {
+  const db = await requireDb();
+  const rows = await db
+    .select({
+      id: users.id,
+      phone: users.phone,
+      fullName: users.fullName,
+      role: users.role,
+      creditScore: users.creditScore,
+      creditLimit: users.creditLimit,
+      walletBalance: users.walletBalance,
+      monthlyInflow: users.monthlyInflow,
+      tenureMonths: users.tenureMonths,
+    })
+    .from(sessions)
+    .innerJoin(users, eq(users.id, sessions.userId))
+    .where(and(eq(sessions.token, token), gte(sessions.expiresAt, new Date())))
+    .limit(1);
+  return rows[0] ?? null;
+}
+
+export async function deleteSession(token: string) {
+  const db = await requireDb();
+  await db.delete(sessions).where(eq(sessions.token, token));
+}
+
+export async function touchUser(userId: number) {
+  const db = await requireDb();
+  await db.update(users).set({ lastSeenAt: new Date() }).where(eq(users.id, userId));
+}
+
+export async function updateUserWallet(
+  userId: number,
+  values: Partial<Pick<SessionUser, "creditScore" | "creditLimit" | "walletBalance" | "monthlyInflow" | "tenureMonths">>,
+) {
+  const db = await requireDb();
+  await db.update(users).set(values).where(eq(users.id, userId));
+}
+
+/* ------------------------------------------------------------------ */
+/* Applications                                                         */
+/* ------------------------------------------------------------------ */
+
+export type NewApplicationInput = {
+  userId: number;
+  product: ProductId;
+  amount: number;
+  termMonths: number;
+  purpose: string;
+  fullName: string;
+  nationalId: string;
+  dateOfBirth: string;
+  county: string;
+  employmentStatus: string;
+  employer: string | null;
+  monthlyIncome: number;
+  existingObligations: number;
+};
+
+export type NewDocumentInput = {
+  kind: "national_id_front" | "national_id_back" | "selfie";
+  fileName: string;
+  mimeType: string;
+  size: number;
+  storageKey?: string | null;
+  dataUrl?: string | null;
+};
+
+async function addEvent(
+  db: Tx,
+  applicationId: number,
+  type: string,
+  message: string,
+  actorRole: string,
+  actorName: string,
+) {
+  await db.insert(applicationEvents).values({ applicationId, type, message, actorRole, actorName });
+}
+
+async function notify(
+  db: Tx,
+  userId: number,
+  applicationId: number | null,
+  title: string,
+  body: string,
+  kind: "status" | "repayment" | "system" = "status",
+) {
+  await db.insert(notifications).values({ userId, applicationId, title, body, kind });
+}
+
+export async function createApplication(
+  input: NewApplicationInput,
+  docs: NewDocumentInput[],
+): Promise<{ id: number; reference: string }> {
+  const db = await requireDb();
+  const quote = quoteLoan(input.product, input.amount, input.termMonths);
+
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    const reference = generateReference();
+    try {
+      const id = await db.transaction(async (rawTx) => {
+        const tx = rawTx as unknown as Tx;
+        const result = await tx.insert(applications).values({
+          reference,
+          userId: input.userId,
+          product: input.product,
+          status: "submitted",
+          amount: quote.amount,
+          termMonths: quote.termMonths,
+          interestRateBps: quote.rateBps,
+          interest: quote.interest,
+          serviceFee: quote.serviceFee,
+          monthlyPayment: quote.monthlyPayment,
+          totalRepayable: quote.totalRepayable,
+          purpose: input.purpose,
+          fullName: input.fullName,
+          nationalId: input.nationalId,
+          dateOfBirth: input.dateOfBirth,
+          county: input.county,
+          employmentStatus: input.employmentStatus,
+          employer: input.employer,
+          monthlyIncome: input.monthlyIncome,
+          existingObligations: input.existingObligations,
+        });
+        const applicationId = insertId(result);
+
+        if (docs.length > 0) {
+          await tx.insert(documents).values(
+            docs.map((doc) => ({
+              applicationId,
+              kind: doc.kind,
+              fileName: doc.fileName,
+              mimeType: doc.mimeType,
+              size: doc.size,
+              storageKey: doc.storageKey ?? null,
+              dataUrl: doc.dataUrl ?? null,
+            })),
+          );
+        }
+
+        await addEvent(
+          tx,
+          applicationId,
+          "submitted",
+          `Application for KES ${quote.amount.toLocaleString("en-KE")} submitted with KYC documents.`,
+          "customer",
+          input.fullName,
+        );
+        await notify(
+          tx,
+          input.userId,
+          applicationId,
+          `Application ${reference} received`,
+          `We have your request for KES ${quote.amount.toLocaleString("en-KE")}. An analyst will review it shortly.`,
+        );
+        return applicationId;
+      });
+
+      return { id, reference };
+    } catch (error) {
+      const code = (error as { code?: string } | null)?.code;
+      if (code === "ER_DUP_ENTRY") continue;
+      throw error;
+    }
+  }
+  throw new Error("Could not allocate an application reference");
+}
+
+export async function listUserApplications(userId: number) {
+  const db = await requireDb();
+  return db
+    .select()
+    .from(applications)
+    .where(eq(applications.userId, userId))
+    .orderBy(desc(applications.createdAt));
+}
+
+export async function findApplicationByReference(reference: string) {
+  const db = await requireDb();
+  const rows = await db
+    .select({ application: applications, user: users })
+    .from(applications)
+    .innerJoin(users, eq(users.id, applications.userId))
+    .where(eq(applications.reference, reference))
+    .limit(1);
+  return rows[0];
+}
+
+export async function getApplicationById(id: number) {
+  const db = await requireDb();
+  const rows = await db.select().from(applications).where(eq(applications.id, id)).limit(1);
+  return rows[0];
+}
+
+export async function getApplicationEvents(applicationId: number) {
+  const db = await requireDb();
+  return db
+    .select()
+    .from(applicationEvents)
+    .where(eq(applicationEvents.applicationId, applicationId))
+    .orderBy(applicationEvents.createdAt, applicationEvents.id);
+}
+
+export async function getApplicationDocuments(applicationId: number): Promise<DocumentRow[]> {
+  const db = await requireDb();
+  return db
+    .select()
+    .from(documents)
+    .where(eq(documents.applicationId, applicationId))
+    .orderBy(documents.id);
+}
+
+export async function getDocumentById(id: number) {
+  const db = await requireDb();
+  const rows = await db.select().from(documents).where(eq(documents.id, id)).limit(1);
+  return rows[0];
+}
+
+export async function getApplicationRepayments(applicationId: number) {
+  const db = await requireDb();
+  return db
+    .select()
+    .from(repayments)
+    .where(eq(repayments.applicationId, applicationId))
+    .orderBy(repayments.installmentNo);
+}
+
+/* ------------------------------------------------------------------ */
+/* Operations                                                           */
+/* ------------------------------------------------------------------ */
+
+export type OpsFilter = { status?: LoanStatus | "all"; search?: string };
+
+export async function listOpsApplications(filter: OpsFilter) {
+  const db = await requireDb();
+  const conditions = [];
+  if (filter.status && filter.status !== "all") {
+    conditions.push(eq(applications.status, filter.status));
+  }
+  const search = filter.search?.trim();
+  if (search) {
+    const term = `%${search}%`;
+    conditions.push(
+      or(
+        like(applications.reference, term),
+        like(applications.fullName, term),
+        like(users.phone, term),
+      ),
+    );
+  }
+
+  return db
+    .select({
+      application: applications,
+      phone: users.phone,
+      creditLimit: users.creditLimit,
+      creditScore: users.creditScore,
+    })
+    .from(applications)
+    .innerJoin(users, eq(users.id, applications.userId))
+    .where(conditions.length > 0 ? and(...conditions) : undefined)
+    .orderBy(desc(applications.createdAt))
+    .limit(200);
+}
+
+export async function getOpsStats() {
+  const db = await requireDb();
+  const monthStart = new Date();
+  monthStart.setDate(1);
+  monthStart.setHours(0, 0, 0, 0);
+  const today = new Date().toISOString().slice(0, 10);
+
+  const [awaiting] = await db
+    .select({ value: sql<number>`count(*)` })
+    .from(applications)
+    .where(or(eq(applications.status, "submitted"), eq(applications.status, "under_review")));
+
+  const [approved] = await db
+    .select({ value: sql<number>`count(*)` })
+    .from(applications)
+    .where(
+      and(
+        gte(applications.reviewedAt, monthStart),
+        or(
+          eq(applications.status, "approved"),
+          eq(applications.status, "disbursed"),
+          eq(applications.status, "closed"),
+        ),
+      ),
+    );
+
+  const [disbursed] = await db
+    .select({ value: sql<number>`coalesce(sum(${applications.amount}), 0)` })
+    .from(applications)
+    .where(and(gte(applications.disbursedAt, monthStart), or(eq(applications.status, "disbursed"), eq(applications.status, "closed"))));
+
+  const [overdue] = await db
+    .select({ value: sql<number>`count(*)` })
+    .from(repayments)
+    .where(and(eq(repayments.status, "due"), sql`${repayments.dueDate} < ${today}`));
+
+  return {
+    awaiting: Number(awaiting?.value ?? 0),
+    approvedThisMonth: Number(approved?.value ?? 0),
+    disbursedThisMonth: Number(disbursed?.value ?? 0),
+    overdue: Number(overdue?.value ?? 0),
+  };
+}
+
+export async function startReview(applicationId: number, staff: SessionUser) {
+  const db = await requireDb();
+  const application = await getApplicationById(applicationId);
+  if (!application) throw new Error("Application not found");
+  if (!canTransition(application.status, "under_review")) {
+    throw new Error(`Cannot review an application that is ${application.status}`);
+  }
+
+  await db.transaction(async (rawTx) => {
+    const tx = rawTx as unknown as Tx;
+    await tx
+      .update(applications)
+      .set({ status: "under_review", reviewedBy: staff.fullName, reviewedAt: new Date() })
+      .where(eq(applications.id, applicationId));
+    await addEvent(
+      tx,
+      applicationId,
+      "under_review",
+      "Application picked up for credit review.",
+      "staff",
+      staff.fullName,
+    );
+    await notify(
+      tx,
+      application.userId,
+      applicationId,
+      `Application ${application.reference} is under review`,
+      "An analyst is checking your Airtel Money activity and documents. We will update you here.",
+    );
+  });
+}
+
+export async function decideApplication(
+  applicationId: number,
+  staff: SessionUser,
+  decision: { outcome: "approved" | "declined"; note: string; amount?: number; termMonths?: number },
+) {
+  const db = await requireDb();
+  const application = await getApplicationById(applicationId);
+  if (!application) throw new Error("Application not found");
+  if (!canTransition(application.status, decision.outcome)) {
+    throw new Error(`Cannot ${decision.outcome === "approved" ? "approve" : "decline"} a ${application.status} application`);
+  }
+
+  const note = decision.note.trim();
+  if (decision.outcome === "declined" && note.length < 5) {
+    throw new Error("Add a short reason for the applicant");
+  }
+
+  let quote = quoteLoan(application.product, application.amount, application.termMonths);
+  if (decision.outcome === "approved" && (decision.amount || decision.termMonths)) {
+    const amount = decision.amount ?? application.amount;
+    const termMonths = decision.termMonths ?? application.termMonths;
+    const problem = validateLoanRequest({ productId: application.product, amount, termMonths });
+    if (problem) throw new Error(problem);
+    quote = quoteLoan(application.product, amount, termMonths);
+  }
+
+  await db.transaction(async (rawTx) => {
+    const tx = rawTx as unknown as Tx;
+    await tx
+      .update(applications)
+      .set({
+        status: decision.outcome,
+        amount: quote.amount,
+        termMonths: quote.termMonths,
+        interestRateBps: quote.rateBps,
+        interest: quote.interest,
+        serviceFee: quote.serviceFee,
+        monthlyPayment: quote.monthlyPayment,
+        totalRepayable: quote.totalRepayable,
+        decisionNote: note || null,
+        reviewedBy: staff.fullName,
+        reviewedAt: new Date(),
+      })
+      .where(eq(applications.id, applicationId));
+
+    await addEvent(
+      tx,
+      applicationId,
+      decision.outcome,
+      decision.outcome === "approved"
+        ? `Approved for KES ${quote.amount.toLocaleString("en-KE")} over ${quote.termMonths} month(s).${note ? ` Note: ${note}` : ""}`
+        : `Declined. Reason: ${note}`,
+      "staff",
+      staff.fullName,
+    );
+
+    await notify(
+      tx,
+      application.userId,
+      applicationId,
+      decision.outcome === "approved"
+        ? `Good news — ${application.reference} is approved`
+        : `Update on application ${application.reference}`,
+      decision.outcome === "approved"
+        ? `You are approved for KES ${quote.amount.toLocaleString("en-KE")}. Funds are disbursed to your Airtel Money wallet next.`
+        : `We could not approve this application. ${note}`,
+    );
+  });
+
+  return quote;
+}
+
+export async function markDisbursed(applicationId: number, staff: SessionUser) {
+  const db = await requireDb();
+  const application = await getApplicationById(applicationId);
+  if (!application) throw new Error("Application not found");
+  if (!canTransition(application.status, "disbursed")) {
+    throw new Error(`Only approved loans can be disbursed (currently ${application.status})`);
+  }
+
+  const quote = quoteLoan(application.product, application.amount, application.termMonths);
+  const start = new Date();
+  const schedule = buildSchedule(quote, start);
+
+  await db.transaction(async (rawTx) => {
+    const tx = rawTx as unknown as Tx;
+    await tx
+      .update(applications)
+      .set({ status: "disbursed", disbursedAt: start })
+      .where(eq(applications.id, applicationId));
+
+    await tx.insert(repayments).values(
+      schedule.map((installment) => ({
+        applicationId,
+        userId: application.userId,
+        installmentNo: installment.no,
+        amount: installment.amount,
+        dueDate: installment.dueDate,
+        status: "due" as const,
+      })),
+    );
+
+    await addEvent(
+      tx,
+      applicationId,
+      "disbursed",
+      `KES ${application.amount.toLocaleString("en-KE")} disbursed to the applicant's Airtel Money wallet.`,
+      "staff",
+      staff.fullName,
+    );
+
+    await notify(
+      tx,
+      application.userId,
+      applicationId,
+      `KES ${application.amount.toLocaleString("en-KE")} is in your wallet`,
+      `${application.reference} has been disbursed. Your first repayment of KES ${schedule[0].amount.toLocaleString("en-KE")} is due on ${schedule[0].dueDate}.`,
+      "repayment",
+    );
+  });
+}
+
+/* ------------------------------------------------------------------ */
+/* Repayments                                                           */
+/* ------------------------------------------------------------------ */
+
+export async function listUserRepayments(userId: number) {
+  const db = await requireDb();
+  return db
+    .select({ repayment: repayments, application: applications })
+    .from(repayments)
+    .innerJoin(applications, eq(applications.id, repayments.applicationId))
+    .where(eq(repayments.userId, userId))
+    .orderBy(desc(repayments.dueDate));
+}
+
+export async function repayNextInstallment(userId: number, applicationId: number) {
+  const db = await requireDb();
+  const application = await getApplicationById(applicationId);
+  if (!application || application.userId !== userId) throw new Error("Loan not found");
+  if (application.status !== "disbursed") throw new Error("This loan has no repayment due");
+
+  const pending = await db
+    .select()
+    .from(repayments)
+    .where(and(eq(repayments.applicationId, applicationId), eq(repayments.status, "due")))
+    .orderBy(repayments.installmentNo)
+    .limit(1);
+  const installment = pending[0];
+  if (!installment) throw new Error("Every installment on this loan is already paid");
+
+  await db.transaction(async (rawTx) => {
+    const tx = rawTx as unknown as Tx;
+    await tx
+      .update(repayments)
+      .set({ status: "paid", paidAt: new Date(), method: "Airtel Money" })
+      .where(eq(repayments.id, installment.id));
+
+    const remaining = await tx
+      .select({ value: sql<number>`count(*)` })
+      .from(repayments)
+      .where(and(eq(repayments.applicationId, applicationId), eq(repayments.status, "due")));
+    const left = Number(remaining[0]?.value ?? 0);
+
+    if (left === 0) {
+      await tx.update(applications).set({ status: "closed" }).where(eq(applications.id, applicationId));
+      await addEvent(
+        tx,
+        applicationId,
+        "closed",
+        "Final installment received. Loan fully repaid.",
+        "customer",
+        application.fullName,
+      );
+      await notify(
+        tx,
+        userId,
+        applicationId,
+        `Loan ${application.reference} is fully repaid`,
+        "Thank you. Every installment is settled and your limit is ready for another loan.",
+        "repayment",
+      );
+    } else {
+      await addEvent(
+        tx,
+        applicationId,
+        "repayment",
+        `Installment ${installment.installmentNo} of KES ${installment.amount.toLocaleString("en-KE")} paid from Airtel Money.`,
+        "customer",
+        application.fullName,
+      );
+      await notify(
+        tx,
+        userId,
+        applicationId,
+        `Repayment received — KES ${installment.amount.toLocaleString("en-KE")}`,
+        `Installment ${installment.installmentNo} is settled. ${left} installment${left === 1 ? "" : "s"} left on ${application.reference}.`,
+        "repayment",
+      );
+    }
+  });
+}
+
+/* ------------------------------------------------------------------ */
+/* Notifications                                                        */
+/* ------------------------------------------------------------------ */
+
+export async function listNotifications(userId: number, limit = 25) {
+  const db = await requireDb();
+  return db
+    .select()
+    .from(notifications)
+    .where(eq(notifications.userId, userId))
+    .orderBy(desc(notifications.createdAt), desc(notifications.id))
+    .limit(limit);
+}
+
+export async function unreadNotificationCount(userId: number) {
+  const db = await requireDb();
+  const [row] = await db
+    .select({ value: sql<number>`count(*)` })
+    .from(notifications)
+    .where(and(eq(notifications.userId, userId), sql`${notifications.readAt} is null`));
+  return Number(row?.value ?? 0);
+}
+
+export async function markNotificationsRead(userId: number) {
+  const db = await requireDb();
+  await db
+    .update(notifications)
+    .set({ readAt: new Date() })
+    .where(and(eq(notifications.userId, userId), sql`${notifications.readAt} is null`));
+}
+
+/* ------------------------------------------------------------------ */
+/* Dashboard                                                            */
+/* ------------------------------------------------------------------ */
+
+export async function getCustomerDashboard(userId: number) {
+  const [user, applicationRows, repaymentRows, notificationRows] = await Promise.all([
+    findUserById(userId),
+    listUserApplications(userId),
+    listUserRepayments(userId),
+    listNotifications(userId, 10),
+  ]);
+
+  const active = applicationRows.find((row) => row.status === "disbursed") ?? null;
+  const activeRepayments = active ? await getApplicationRepayments(active.id) : [];
+  const outstanding = activeRepayments
+    .filter((row) => row.status === "due")
+    .reduce((total, row) => total + row.amount, 0);
+
+  return {
+    user: user
+      ? {
+          id: user.id,
+          phone: user.phone,
+          fullName: user.fullName,
+          creditScore: user.creditScore,
+          creditLimit: user.creditLimit,
+          walletBalance: user.walletBalance,
+          monthlyInflow: user.monthlyInflow,
+          tenureMonths: user.tenureMonths,
+          createdAt: user.createdAt,
+        }
+      : null,
+    applications: applicationRows,
+    repayments: repaymentRows,
+    notifications: notificationRows,
+    activeLoan: active,
+    activeRepayments,
+    outstanding,
+  };
+}
+
+export type { Application };
