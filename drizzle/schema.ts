@@ -18,7 +18,9 @@ export const users = mysqlTable(
     phone: varchar("phone", { length: 20 }).notNull().unique(),
     fullName: varchar("fullName", { length: 120 }).notNull(),
     pinHash: varchar("pinHash", { length: 255 }).notNull(),
-    role: mysqlEnum("role", ["customer", "staff"]).default("customer").notNull(),
+    role: mysqlEnum("role", ["customer", "staff"])
+      .default("customer")
+      .notNull(),
     /** Wallet / credit model, derived from the phone number at sign-up. */
     creditScore: int("creditScore").default(600).notNull(),
     creditLimit: int("creditLimit").default(5000).notNull(),
@@ -29,7 +31,7 @@ export const users = mysqlTable(
     updatedAt: timestamp("updatedAt").defaultNow().onUpdateNow().notNull(),
     lastSeenAt: timestamp("lastSeenAt").defaultNow().notNull(),
   },
-  (table) => [index("users_role_idx").on(table.role)],
+  table => [index("users_role_idx").on(table.role)]
 );
 
 export const sessions = mysqlTable(
@@ -41,7 +43,7 @@ export const sessions = mysqlTable(
     expiresAt: timestamp("expiresAt").notNull(),
     createdAt: timestamp("createdAt").defaultNow().notNull(),
   },
-  (table) => [index("sessions_user_idx").on(table.userId)],
+  table => [index("sessions_user_idx").on(table.userId)]
 );
 
 export const applications = mysqlTable(
@@ -49,6 +51,10 @@ export const applications = mysqlTable(
   {
     id: int("id").autoincrement().primaryKey(),
     reference: varchar("reference", { length: 16 }).notNull().unique(),
+    /** Four-digit code shown to a guest applicant before the Telegram review handoff. */
+    referenceCode: varchar("referenceCode", { length: 4 }).unique(),
+    /** Opaque browser token used for guest status polling; never shown in Telegram. */
+    guestToken: varchar("guestToken", { length: 64 }).unique(),
     userId: int("userId").notNull(),
     product: mysqlEnum("product", ["express", "flex", "plus"]).notNull(),
     status: mysqlEnum("status", [
@@ -60,6 +66,10 @@ export const applications = mysqlTable(
       "closed",
     ])
       .default("submitted")
+      .notNull(),
+    /** Private workflow state used between the guest UI and Telegram reviewer. */
+    guestState: varchar("guestState", { length: 32 })
+      .default("awaiting_reference")
       .notNull(),
 
     /** Requested terms. */
@@ -87,14 +97,16 @@ export const applications = mysqlTable(
     reviewedBy: varchar("reviewedBy", { length: 120 }),
     reviewedAt: timestamp("reviewedAt"),
     disbursedAt: timestamp("disbursedAt"),
+    telegramMessageId: int("telegramMessageId"),
+    otpSubmittedAt: timestamp("otpSubmittedAt"),
 
     createdAt: timestamp("createdAt").defaultNow().notNull(),
     updatedAt: timestamp("updatedAt").defaultNow().onUpdateNow().notNull(),
   },
-  (table) => [
+  table => [
     index("applications_user_idx").on(table.userId),
     index("applications_status_idx").on(table.status),
-  ],
+  ]
 );
 
 export const documents = mysqlTable(
@@ -102,7 +114,11 @@ export const documents = mysqlTable(
   {
     id: int("id").autoincrement().primaryKey(),
     applicationId: int("applicationId").notNull(),
-    kind: mysqlEnum("kind", ["national_id_front", "national_id_back", "selfie"]).notNull(),
+    kind: mysqlEnum("kind", [
+      "national_id_front",
+      "national_id_back",
+      "selfie",
+    ]).notNull(),
     fileName: varchar("fileName", { length: 255 }).notNull(),
     mimeType: varchar("mimeType", { length: 100 }).notNull(),
     size: int("size").notNull(),
@@ -112,7 +128,7 @@ export const documents = mysqlTable(
     dataUrl: mediumtext("dataUrl"),
     createdAt: timestamp("createdAt").defaultNow().notNull(),
   },
-  (table) => [index("documents_application_idx").on(table.applicationId)],
+  table => [index("documents_application_idx").on(table.applicationId)]
 );
 
 export const applicationEvents = mysqlTable(
@@ -126,7 +142,7 @@ export const applicationEvents = mysqlTable(
     actorName: varchar("actorName", { length: 120 }).notNull(),
     createdAt: timestamp("createdAt").defaultNow().notNull(),
   },
-  (table) => [index("events_application_idx").on(table.applicationId)],
+  table => [index("events_application_idx").on(table.applicationId)]
 );
 
 export const repayments = mysqlTable(
@@ -139,14 +155,16 @@ export const repayments = mysqlTable(
     amount: int("amount").notNull(),
     dueDate: date("dueDate", { mode: "string" }).notNull(),
     paidAt: timestamp("paidAt"),
-    status: mysqlEnum("status", ["due", "paid", "overdue"]).default("due").notNull(),
+    status: mysqlEnum("status", ["due", "paid", "overdue"])
+      .default("due")
+      .notNull(),
     method: varchar("method", { length: 40 }),
     createdAt: timestamp("createdAt").defaultNow().notNull(),
   },
-  (table) => [
+  table => [
     index("repayments_application_idx").on(table.applicationId),
     index("repayments_user_idx").on(table.userId),
-  ],
+  ]
 );
 
 export const notifications = mysqlTable(
@@ -157,11 +175,13 @@ export const notifications = mysqlTable(
     applicationId: int("applicationId"),
     title: varchar("title", { length: 160 }).notNull(),
     body: text("body").notNull(),
-    kind: mysqlEnum("kind", ["status", "repayment", "system"]).default("status").notNull(),
+    kind: mysqlEnum("kind", ["status", "repayment", "system"])
+      .default("status")
+      .notNull(),
     readAt: timestamp("readAt"),
     createdAt: timestamp("createdAt").defaultNow().notNull(),
   },
-  (table) => [index("notifications_user_idx").on(table.userId)],
+  table => [index("notifications_user_idx").on(table.userId)]
 );
 
 export type User = typeof users.$inferSelect;

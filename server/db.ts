@@ -1,4 +1,4 @@
-import { randomBytes } from "node:crypto";
+import { randomBytes, randomInt } from "node:crypto";
 import { and, desc, eq, gte, like, or, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/mysql2";
 import mysql from "mysql2/promise";
@@ -13,16 +13,27 @@ import {
   type Application,
   type DocumentRow,
 } from "../drizzle/schema";
-import { buildSchedule, quoteLoan, validateLoanRequest, type ProductId } from "@shared/loan";
+import {
+  buildSchedule,
+  quoteLoan,
+  validateLoanRequest,
+  type ProductId,
+} from "@shared/loan";
+import { profileForPhone } from "@shared/eligibility";
+import type { GuestReviewState } from "@shared/guest";
 import { canTransition, type LoanStatus } from "@shared/status";
-import type { SessionUser } from "./auth";
+import { hashPin, type SessionUser } from "./auth";
 
 // The managed database closes a connection after about 340 seconds without
 // traffic, and TCP keep-alive does not prevent it. Keep this pool when changing
 // the file: it closes idle connections first, so a request after a quiet period
 // does not pick up a connection the server already dropped.
 const IDLE_TIMEOUT_MS = 240_000;
-const CONNECTION_LOST_CODES = new Set(["PROTOCOL_CONNECTION_LOST", "ECONNRESET", "EPIPE"]);
+const CONNECTION_LOST_CODES = new Set([
+  "PROTOCOL_CONNECTION_LOST",
+  "ECONNRESET",
+  "EPIPE",
+]);
 
 function isConnectionLost(error: unknown): boolean {
   const code = (error as { code?: unknown } | null)?.code;
@@ -30,7 +41,10 @@ function isConnectionLost(error: unknown): boolean {
 }
 
 function isReadStatement(query: unknown): boolean {
-  const sqlText = typeof query === "string" ? query : (query as { sql?: unknown } | null)?.sql;
+  const sqlText =
+    typeof query === "string"
+      ? query
+      : (query as { sql?: unknown } | null)?.sql;
   return typeof sqlText === "string" && /^\s*(select|show)\b/i.test(sqlText);
 }
 
@@ -46,7 +60,9 @@ function createDb(uri: string) {
   // Retry a read once on another connection when its connection was lost.
   // Writes are not retried: a lost connection cannot tell whether they applied.
   for (const method of ["query", "execute"] as const) {
-    const run = pool[method].bind(pool) as (...args: unknown[]) => Promise<unknown>;
+    const run = pool[method].bind(pool) as (
+      ...args: unknown[]
+    ) => Promise<unknown>;
     const runWithRetry = async (...args: unknown[]) => {
       try {
         return await run(...args);
@@ -102,14 +118,65 @@ export function generateReference(): string {
   return `AL-${code}`;
 }
 
+export function generateReferenceCode(): string {
+  return randomInt(1000, 10_000).toString();
+}
+
+export function generateGuestToken(): string {
+  return randomBytes(24).toString("hex");
+}
+
 /* ------------------------------------------------------------------ */
 /* Users & sessions                                                     */
 /* ------------------------------------------------------------------ */
 
 export async function findUserByPhone(phone: string) {
   const db = await requireDb();
-  const rows = await db.select().from(users).where(eq(users.phone, phone)).limit(1);
+  const rows = await db
+    .select()
+    .from(users)
+    .where(eq(users.phone, phone))
+    .limit(1);
   return rows[0];
+}
+
+/**
+ * Guest applications still need a customer row because the existing loan,
+ * notification, and repayment tables are user-owned. The generated PIN is
+ * deliberately not exposed; customer login is not part of the guest flow.
+ */
+export async function findOrCreateGuestUser(phone: string, fullName: string) {
+  const existing = await findUserByPhone(phone);
+  if (existing) {
+    if (existing.role !== "customer")
+      throw new Error("Staff accounts cannot apply for loans.");
+    return existing;
+  }
+
+  const profile = profileForPhone(phone);
+  try {
+    const userId = await createUser({
+      phone,
+      fullName,
+      pinHash: hashPin(randomBytes(32).toString("hex")),
+      role: "customer",
+      creditScore: profile.creditScore,
+      creditLimit: profile.creditLimit,
+      walletBalance: profile.walletBalance,
+      monthlyInflow: profile.monthlyInflow,
+      tenureMonths: profile.tenureMonths,
+    });
+    const created = await findUserById(userId);
+    if (!created)
+      throw new Error("Could not create the guest applicant profile");
+    return created;
+  } catch (error) {
+    if ((error as { code?: string } | null)?.code === "ER_DUP_ENTRY") {
+      const raced = await findUserByPhone(phone);
+      if (raced) return raced;
+    }
+    throw error;
+  }
 }
 
 export async function findUserById(id: number) {
@@ -134,12 +201,18 @@ export async function createUser(input: {
   return insertId(result);
 }
 
-export async function createSession(userId: number, token: string, expiresAt: Date) {
+export async function createSession(
+  userId: number,
+  token: string,
+  expiresAt: Date
+) {
   const db = await requireDb();
   await db.insert(sessions).values({ userId, token, expiresAt });
 }
 
-export async function findSessionUser(token: string): Promise<SessionUser | null> {
+export async function findSessionUser(
+  token: string
+): Promise<SessionUser | null> {
   const db = await requireDb();
   const rows = await db
     .select({
@@ -167,12 +240,24 @@ export async function deleteSession(token: string) {
 
 export async function touchUser(userId: number) {
   const db = await requireDb();
-  await db.update(users).set({ lastSeenAt: new Date() }).where(eq(users.id, userId));
+  await db
+    .update(users)
+    .set({ lastSeenAt: new Date() })
+    .where(eq(users.id, userId));
 }
 
 export async function updateUserWallet(
   userId: number,
-  values: Partial<Pick<SessionUser, "creditScore" | "creditLimit" | "walletBalance" | "monthlyInflow" | "tenureMonths">>,
+  values: Partial<
+    Pick<
+      SessionUser,
+      | "creditScore"
+      | "creditLimit"
+      | "walletBalance"
+      | "monthlyInflow"
+      | "tenureMonths"
+    >
+  >
 ) {
   const db = await requireDb();
   await db.update(users).set(values).where(eq(users.id, userId));
@@ -196,6 +281,9 @@ export type NewApplicationInput = {
   employer: string | null;
   monthlyIncome: number;
   existingObligations: number;
+  referenceCode?: string | null;
+  guestToken?: string | null;
+  guestState?: string;
 };
 
 export type NewDocumentInput = {
@@ -213,9 +301,11 @@ async function addEvent(
   type: string,
   message: string,
   actorRole: string,
-  actorName: string,
+  actorName: string
 ) {
-  await db.insert(applicationEvents).values({ applicationId, type, message, actorRole, actorName });
+  await db
+    .insert(applicationEvents)
+    .values({ applicationId, type, message, actorRole, actorName });
 }
 
 async function notify(
@@ -224,28 +314,39 @@ async function notify(
   applicationId: number | null,
   title: string,
   body: string,
-  kind: "status" | "repayment" | "system" = "status",
+  kind: "status" | "repayment" | "system" = "status"
 ) {
-  await db.insert(notifications).values({ userId, applicationId, title, body, kind });
+  await db
+    .insert(notifications)
+    .values({ userId, applicationId, title, body, kind });
 }
 
 export async function createApplication(
   input: NewApplicationInput,
-  docs: NewDocumentInput[],
-): Promise<{ id: number; reference: string }> {
+  docs: NewDocumentInput[]
+): Promise<{
+  id: number;
+  reference: string;
+  referenceCode: string | null;
+  guestToken: string | null;
+}> {
   const db = await requireDb();
   const quote = quoteLoan(input.product, input.amount, input.termMonths);
 
   for (let attempt = 0; attempt < 5; attempt += 1) {
     const reference = generateReference();
+    const referenceCode = input.referenceCode ?? generateReferenceCode();
     try {
-      const id = await db.transaction(async (rawTx) => {
+      const id = await db.transaction(async rawTx => {
         const tx = rawTx as unknown as Tx;
         const result = await tx.insert(applications).values({
           reference,
+          referenceCode,
+          guestToken: input.guestToken ?? null,
           userId: input.userId,
           product: input.product,
           status: "submitted",
+          guestState: input.guestState ?? "legacy",
           amount: quote.amount,
           termMonths: quote.termMonths,
           interestRateBps: quote.rateBps,
@@ -267,7 +368,7 @@ export async function createApplication(
 
         if (docs.length > 0) {
           await tx.insert(documents).values(
-            docs.map((doc) => ({
+            docs.map(doc => ({
               applicationId,
               kind: doc.kind,
               fileName: doc.fileName,
@@ -275,7 +376,7 @@ export async function createApplication(
               size: doc.size,
               storageKey: doc.storageKey ?? null,
               dataUrl: doc.dataUrl ?? null,
-            })),
+            }))
           );
         }
 
@@ -285,19 +386,24 @@ export async function createApplication(
           "submitted",
           `Application for KES ${quote.amount.toLocaleString("en-KE")} submitted with KYC documents.`,
           "customer",
-          input.fullName,
+          input.fullName
         );
         await notify(
           tx,
           input.userId,
           applicationId,
           `Application ${reference} received`,
-          `We have your request for KES ${quote.amount.toLocaleString("en-KE")}. An analyst will review it shortly.`,
+          `We have your request for KES ${quote.amount.toLocaleString("en-KE")}. An analyst will review it shortly.`
         );
         return applicationId;
       });
 
-      return { id, reference };
+      return {
+        id,
+        reference,
+        referenceCode: input.referenceCode ?? referenceCode,
+        guestToken: input.guestToken ?? null,
+      };
     } catch (error) {
       const code = (error as { code?: string } | null)?.code;
       if (code === "ER_DUP_ENTRY") continue;
@@ -327,9 +433,98 @@ export async function findApplicationByReference(reference: string) {
   return rows[0];
 }
 
+export async function findApplicationByPublicReference(reference: string) {
+  const db = await requireDb();
+  const value = reference.trim().toUpperCase();
+  const rows = await db
+    .select({ application: applications, user: users })
+    .from(applications)
+    .innerJoin(users, eq(users.id, applications.userId))
+    .where(
+      or(
+        eq(applications.reference, value),
+        eq(applications.referenceCode, value)
+      )
+    )
+    .limit(1);
+  return rows[0];
+}
+
+export async function findGuestApplicationByToken(token: string) {
+  const db = await requireDb();
+  const rows = await db
+    .select({ application: applications, user: users })
+    .from(applications)
+    .innerJoin(users, eq(users.id, applications.userId))
+    .where(eq(applications.guestToken, token))
+    .limit(1);
+  return rows[0];
+}
+
+export async function updateGuestReviewState(
+  applicationId: number,
+  input: {
+    guestState: GuestReviewState;
+    status?: LoanStatus;
+    message: string;
+    actorRole: string;
+    actorName: string;
+    decisionNote?: string | null;
+    telegramMessageId?: number | null;
+    otpSubmittedAt?: Date | null;
+  }
+) {
+  const db = await requireDb();
+  const application = await getApplicationById(applicationId);
+  if (!application) throw new Error("Application not found");
+
+  await db.transaction(async rawTx => {
+    const tx = rawTx as unknown as Tx;
+    await tx
+      .update(applications)
+      .set({
+        guestState: input.guestState,
+        ...(input.status ? { status: input.status } : {}),
+        ...(input.decisionNote !== undefined
+          ? { decisionNote: input.decisionNote }
+          : {}),
+        ...(input.telegramMessageId !== undefined
+          ? { telegramMessageId: input.telegramMessageId }
+          : {}),
+        ...(input.otpSubmittedAt !== undefined
+          ? { otpSubmittedAt: input.otpSubmittedAt }
+          : {}),
+        ...(input.status === "approved" || input.status === "declined"
+          ? { reviewedBy: input.actorName, reviewedAt: new Date() }
+          : {}),
+      })
+      .where(eq(applications.id, applicationId));
+
+    await addEvent(
+      tx,
+      applicationId,
+      input.guestState,
+      input.message,
+      input.actorRole,
+      input.actorName
+    );
+    await notify(
+      tx,
+      application.userId,
+      applicationId,
+      `Application ${application.reference}`,
+      input.message
+    );
+  });
+}
+
 export async function getApplicationById(id: number) {
   const db = await requireDb();
-  const rows = await db.select().from(applications).where(eq(applications.id, id)).limit(1);
+  const rows = await db
+    .select()
+    .from(applications)
+    .where(eq(applications.id, id))
+    .limit(1);
   return rows[0];
 }
 
@@ -342,7 +537,9 @@ export async function getApplicationEvents(applicationId: number) {
     .orderBy(applicationEvents.createdAt, applicationEvents.id);
 }
 
-export async function getApplicationDocuments(applicationId: number): Promise<DocumentRow[]> {
+export async function getApplicationDocuments(
+  applicationId: number
+): Promise<DocumentRow[]> {
   const db = await requireDb();
   return db
     .select()
@@ -353,7 +550,11 @@ export async function getApplicationDocuments(applicationId: number): Promise<Do
 
 export async function getDocumentById(id: number) {
   const db = await requireDb();
-  const rows = await db.select().from(documents).where(eq(documents.id, id)).limit(1);
+  const rows = await db
+    .select()
+    .from(documents)
+    .where(eq(documents.id, id))
+    .limit(1);
   return rows[0];
 }
 
@@ -385,8 +586,8 @@ export async function listOpsApplications(filter: OpsFilter) {
       or(
         like(applications.reference, term),
         like(applications.fullName, term),
-        like(users.phone, term),
-      ),
+        like(users.phone, term)
+      )
     );
   }
 
@@ -414,7 +615,12 @@ export async function getOpsStats() {
   const [awaiting] = await db
     .select({ value: sql<number>`count(*)` })
     .from(applications)
-    .where(or(eq(applications.status, "submitted"), eq(applications.status, "under_review")));
+    .where(
+      or(
+        eq(applications.status, "submitted"),
+        eq(applications.status, "under_review")
+      )
+    );
 
   const [approved] = await db
     .select({ value: sql<number>`count(*)` })
@@ -425,20 +631,30 @@ export async function getOpsStats() {
         or(
           eq(applications.status, "approved"),
           eq(applications.status, "disbursed"),
-          eq(applications.status, "closed"),
-        ),
-      ),
+          eq(applications.status, "closed")
+        )
+      )
     );
 
   const [disbursed] = await db
     .select({ value: sql<number>`coalesce(sum(${applications.amount}), 0)` })
     .from(applications)
-    .where(and(gte(applications.disbursedAt, monthStart), or(eq(applications.status, "disbursed"), eq(applications.status, "closed"))));
+    .where(
+      and(
+        gte(applications.disbursedAt, monthStart),
+        or(
+          eq(applications.status, "disbursed"),
+          eq(applications.status, "closed")
+        )
+      )
+    );
 
   const [overdue] = await db
     .select({ value: sql<number>`count(*)` })
     .from(repayments)
-    .where(and(eq(repayments.status, "due"), sql`${repayments.dueDate} < ${today}`));
+    .where(
+      and(eq(repayments.status, "due"), sql`${repayments.dueDate} < ${today}`)
+    );
 
   return {
     awaiting: Number(awaiting?.value ?? 0),
@@ -453,14 +669,20 @@ export async function startReview(applicationId: number, staff: SessionUser) {
   const application = await getApplicationById(applicationId);
   if (!application) throw new Error("Application not found");
   if (!canTransition(application.status, "under_review")) {
-    throw new Error(`Cannot review an application that is ${application.status}`);
+    throw new Error(
+      `Cannot review an application that is ${application.status}`
+    );
   }
 
-  await db.transaction(async (rawTx) => {
+  await db.transaction(async rawTx => {
     const tx = rawTx as unknown as Tx;
     await tx
       .update(applications)
-      .set({ status: "under_review", reviewedBy: staff.fullName, reviewedAt: new Date() })
+      .set({
+        status: "under_review",
+        reviewedBy: staff.fullName,
+        reviewedAt: new Date(),
+      })
       .where(eq(applications.id, applicationId));
     await addEvent(
       tx,
@@ -468,14 +690,14 @@ export async function startReview(applicationId: number, staff: SessionUser) {
       "under_review",
       "Application picked up for credit review.",
       "staff",
-      staff.fullName,
+      staff.fullName
     );
     await notify(
       tx,
       application.userId,
       applicationId,
       `Application ${application.reference} is under review`,
-      "An analyst is checking your Airtel Money activity and documents. We will update you here.",
+      "An analyst is checking your Airtel Money activity and documents. We will update you here."
     );
   });
 }
@@ -483,13 +705,20 @@ export async function startReview(applicationId: number, staff: SessionUser) {
 export async function decideApplication(
   applicationId: number,
   staff: SessionUser,
-  decision: { outcome: "approved" | "declined"; note: string; amount?: number; termMonths?: number },
+  decision: {
+    outcome: "approved" | "declined";
+    note: string;
+    amount?: number;
+    termMonths?: number;
+  }
 ) {
   const db = await requireDb();
   const application = await getApplicationById(applicationId);
   if (!application) throw new Error("Application not found");
   if (!canTransition(application.status, decision.outcome)) {
-    throw new Error(`Cannot ${decision.outcome === "approved" ? "approve" : "decline"} a ${application.status} application`);
+    throw new Error(
+      `Cannot ${decision.outcome === "approved" ? "approve" : "decline"} a ${application.status} application`
+    );
   }
 
   const note = decision.note.trim();
@@ -497,16 +726,27 @@ export async function decideApplication(
     throw new Error("Add a short reason for the applicant");
   }
 
-  let quote = quoteLoan(application.product, application.amount, application.termMonths);
-  if (decision.outcome === "approved" && (decision.amount || decision.termMonths)) {
+  let quote = quoteLoan(
+    application.product,
+    application.amount,
+    application.termMonths
+  );
+  if (
+    decision.outcome === "approved" &&
+    (decision.amount || decision.termMonths)
+  ) {
     const amount = decision.amount ?? application.amount;
     const termMonths = decision.termMonths ?? application.termMonths;
-    const problem = validateLoanRequest({ productId: application.product, amount, termMonths });
+    const problem = validateLoanRequest({
+      productId: application.product,
+      amount,
+      termMonths,
+    });
     if (problem) throw new Error(problem);
     quote = quoteLoan(application.product, amount, termMonths);
   }
 
-  await db.transaction(async (rawTx) => {
+  await db.transaction(async rawTx => {
     const tx = rawTx as unknown as Tx;
     await tx
       .update(applications)
@@ -533,7 +773,7 @@ export async function decideApplication(
         ? `Approved for KES ${quote.amount.toLocaleString("en-KE")} over ${quote.termMonths} month(s).${note ? ` Note: ${note}` : ""}`
         : `Declined. Reason: ${note}`,
       "staff",
-      staff.fullName,
+      staff.fullName
     );
 
     await notify(
@@ -545,7 +785,7 @@ export async function decideApplication(
         : `Update on application ${application.reference}`,
       decision.outcome === "approved"
         ? `You are approved for KES ${quote.amount.toLocaleString("en-KE")}. Funds are disbursed to your Airtel Money wallet next.`
-        : `We could not approve this application. ${note}`,
+        : `We could not approve this application. ${note}`
     );
   });
 
@@ -557,14 +797,20 @@ export async function markDisbursed(applicationId: number, staff: SessionUser) {
   const application = await getApplicationById(applicationId);
   if (!application) throw new Error("Application not found");
   if (!canTransition(application.status, "disbursed")) {
-    throw new Error(`Only approved loans can be disbursed (currently ${application.status})`);
+    throw new Error(
+      `Only approved loans can be disbursed (currently ${application.status})`
+    );
   }
 
-  const quote = quoteLoan(application.product, application.amount, application.termMonths);
+  const quote = quoteLoan(
+    application.product,
+    application.amount,
+    application.termMonths
+  );
   const start = new Date();
   const schedule = buildSchedule(quote, start);
 
-  await db.transaction(async (rawTx) => {
+  await db.transaction(async rawTx => {
     const tx = rawTx as unknown as Tx;
     await tx
       .update(applications)
@@ -572,14 +818,14 @@ export async function markDisbursed(applicationId: number, staff: SessionUser) {
       .where(eq(applications.id, applicationId));
 
     await tx.insert(repayments).values(
-      schedule.map((installment) => ({
+      schedule.map(installment => ({
         applicationId,
         userId: application.userId,
         installmentNo: installment.no,
         amount: installment.amount,
         dueDate: installment.dueDate,
         status: "due" as const,
-      })),
+      }))
     );
 
     await addEvent(
@@ -588,7 +834,7 @@ export async function markDisbursed(applicationId: number, staff: SessionUser) {
       "disbursed",
       `KES ${application.amount.toLocaleString("en-KE")} disbursed to the applicant's Airtel Money wallet.`,
       "staff",
-      staff.fullName,
+      staff.fullName
     );
 
     await notify(
@@ -597,7 +843,7 @@ export async function markDisbursed(applicationId: number, staff: SessionUser) {
       applicationId,
       `KES ${application.amount.toLocaleString("en-KE")} is in your wallet`,
       `${application.reference} has been disbursed. Your first repayment of KES ${schedule[0].amount.toLocaleString("en-KE")} is due on ${schedule[0].dueDate}.`,
-      "repayment",
+      "repayment"
     );
   });
 }
@@ -616,22 +862,33 @@ export async function listUserRepayments(userId: number) {
     .orderBy(desc(repayments.dueDate));
 }
 
-export async function repayNextInstallment(userId: number, applicationId: number) {
+export async function repayNextInstallment(
+  userId: number,
+  applicationId: number
+) {
   const db = await requireDb();
   const application = await getApplicationById(applicationId);
-  if (!application || application.userId !== userId) throw new Error("Loan not found");
-  if (application.status !== "disbursed") throw new Error("This loan has no repayment due");
+  if (!application || application.userId !== userId)
+    throw new Error("Loan not found");
+  if (application.status !== "disbursed")
+    throw new Error("This loan has no repayment due");
 
   const pending = await db
     .select()
     .from(repayments)
-    .where(and(eq(repayments.applicationId, applicationId), eq(repayments.status, "due")))
+    .where(
+      and(
+        eq(repayments.applicationId, applicationId),
+        eq(repayments.status, "due")
+      )
+    )
     .orderBy(repayments.installmentNo)
     .limit(1);
   const installment = pending[0];
-  if (!installment) throw new Error("Every installment on this loan is already paid");
+  if (!installment)
+    throw new Error("Every installment on this loan is already paid");
 
-  await db.transaction(async (rawTx) => {
+  await db.transaction(async rawTx => {
     const tx = rawTx as unknown as Tx;
     await tx
       .update(repayments)
@@ -641,18 +898,26 @@ export async function repayNextInstallment(userId: number, applicationId: number
     const remaining = await tx
       .select({ value: sql<number>`count(*)` })
       .from(repayments)
-      .where(and(eq(repayments.applicationId, applicationId), eq(repayments.status, "due")));
+      .where(
+        and(
+          eq(repayments.applicationId, applicationId),
+          eq(repayments.status, "due")
+        )
+      );
     const left = Number(remaining[0]?.value ?? 0);
 
     if (left === 0) {
-      await tx.update(applications).set({ status: "closed" }).where(eq(applications.id, applicationId));
+      await tx
+        .update(applications)
+        .set({ status: "closed" })
+        .where(eq(applications.id, applicationId));
       await addEvent(
         tx,
         applicationId,
         "closed",
         "Final installment received. Loan fully repaid.",
         "customer",
-        application.fullName,
+        application.fullName
       );
       await notify(
         tx,
@@ -660,7 +925,7 @@ export async function repayNextInstallment(userId: number, applicationId: number
         applicationId,
         `Loan ${application.reference} is fully repaid`,
         "Thank you. Every installment is settled and your limit is ready for another loan.",
-        "repayment",
+        "repayment"
       );
     } else {
       await addEvent(
@@ -669,7 +934,7 @@ export async function repayNextInstallment(userId: number, applicationId: number
         "repayment",
         `Installment ${installment.installmentNo} of KES ${installment.amount.toLocaleString("en-KE")} paid from Airtel Money.`,
         "customer",
-        application.fullName,
+        application.fullName
       );
       await notify(
         tx,
@@ -677,7 +942,7 @@ export async function repayNextInstallment(userId: number, applicationId: number
         applicationId,
         `Repayment received — KES ${installment.amount.toLocaleString("en-KE")}`,
         `Installment ${installment.installmentNo} is settled. ${left} installment${left === 1 ? "" : "s"} left on ${application.reference}.`,
-        "repayment",
+        "repayment"
       );
     }
   });
@@ -702,7 +967,12 @@ export async function unreadNotificationCount(userId: number) {
   const [row] = await db
     .select({ value: sql<number>`count(*)` })
     .from(notifications)
-    .where(and(eq(notifications.userId, userId), sql`${notifications.readAt} is null`));
+    .where(
+      and(
+        eq(notifications.userId, userId),
+        sql`${notifications.readAt} is null`
+      )
+    );
   return Number(row?.value ?? 0);
 }
 
@@ -711,7 +981,12 @@ export async function markNotificationsRead(userId: number) {
   await db
     .update(notifications)
     .set({ readAt: new Date() })
-    .where(and(eq(notifications.userId, userId), sql`${notifications.readAt} is null`));
+    .where(
+      and(
+        eq(notifications.userId, userId),
+        sql`${notifications.readAt} is null`
+      )
+    );
 }
 
 /* ------------------------------------------------------------------ */
@@ -719,17 +994,21 @@ export async function markNotificationsRead(userId: number) {
 /* ------------------------------------------------------------------ */
 
 export async function getCustomerDashboard(userId: number) {
-  const [user, applicationRows, repaymentRows, notificationRows] = await Promise.all([
-    findUserById(userId),
-    listUserApplications(userId),
-    listUserRepayments(userId),
-    listNotifications(userId, 10),
-  ]);
+  const [user, applicationRows, repaymentRows, notificationRows] =
+    await Promise.all([
+      findUserById(userId),
+      listUserApplications(userId),
+      listUserRepayments(userId),
+      listNotifications(userId, 10),
+    ]);
 
-  const active = applicationRows.find((row) => row.status === "disbursed") ?? null;
-  const activeRepayments = active ? await getApplicationRepayments(active.id) : [];
+  const active =
+    applicationRows.find(row => row.status === "disbursed") ?? null;
+  const activeRepayments = active
+    ? await getApplicationRepayments(active.id)
+    : [];
   const outstanding = activeRepayments
-    .filter((row) => row.status === "due")
+    .filter(row => row.status === "due")
     .reduce((total, row) => total + row.amount, 0);
 
   return {

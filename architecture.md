@@ -10,7 +10,7 @@ Single deployment (Express serves the built SPA and `/api/trpc`).
 
 ```
 client/src
-  pages/        Home, Eligibility, CalculatorPage, Apply, Track, Login, Register,
+  pages/        Home, Eligibility, CalculatorPage, Apply, Track,
                 Dashboard, ApplicationDetail, Ops, NotFound
   components/   brand/Logo, layout/SiteHeader|SiteFooter|AppShell, Calculator,
                 ProductCard, StatusBadge, ApplicationTimeline, NotificationBell, ui/*
@@ -20,7 +20,9 @@ server
   _core/        Express entry, tRPC context, cookie options, static serving
   auth.ts       PIN hashing (scrypt), session create/lookup, request → user
   db.ts         Drizzle queries per domain
-  routers/      auth.ts, loans.ts (customer), ops.ts (staff)
+  routers/      auth.ts (legacy staff/session support), loans.ts (guest + legacy), ops.ts (staff)
+  telegram.ts   masked review messages and callback buttons
+  telegramWebhook.ts  Telegram callback state transitions
   seed.ts       demo accounts, sample applications, repayments
 shared
   loan.ts       products, quote engine, schedule, validation (client + server)
@@ -36,9 +38,10 @@ drizzle/schema.ts  users, sessions, applications, documents, application_events,
 - **users**: phone (unique), fullName, pinHash, role (customer|staff), creditScore,
   creditLimit, walletBalance, monthlyInflow, tenureMonths.
 - **sessions**: opaque 48-char token, userId, expiresAt (30 days).
-- **applications**: reference (unique), userId, product, status, amount, termMonths, computed
-  interest/serviceFee/monthlyPayment/totalRepayable, KYC fields, decision note, reviewer,
-  reviewedAt, disbursedAt.
+- **applications**: internal reference (unique), optional four-digit referenceCode, optional
+  guestToken, userId (internal customer row), guestState, product, status, amount, termMonths,
+  computed interest/serviceFee/monthlyPayment/totalRepayable, KYC fields, decision note, reviewer,
+  reviewedAt, disbursedAt, Telegram message ID, and verification timestamp.
 - **documents**: applicationId, kind, fileName, mimeType, size, storageKey (private/) or
   dataUrl fallback.
 - **application_events**: applicationId, type, message, actorRole, actorName — the timeline.
@@ -50,14 +53,18 @@ submitted|under_review → declined. Disbursement generates the repayment schedu
 last installment closes the loan. Every transition writes an event + notification inside a
 transaction.
 
-## Auth & sessions
+## Access & review
 
-- PINs hashed with scrypt (salt stored in the hash string), compared with `timingSafeEqual`.
-- Login sets `airloan_session` (httpOnly, SameSite=None, Secure, 30 days) and returns the raw
-  token; the client also keeps it in `localStorage` and sends `Authorization: Bearer` — the
-  server accepts either, which keeps the embedded HTTPS preview working when third-party
-  cookies are blocked.
-- `protectedProcedure` requires a user; `staffProcedure` requires role `staff`.
+- Customers enter directly into the public application wizard; no customer login or registration
+  is exposed. A hidden internally generated customer row preserves existing foreign-key ownership
+  for notifications, documents, and repayments.
+- Each guest application receives a four-digit reference and a 48-character browser token. The
+  token is used only for guest status polling and is not included in Telegram messages.
+- Telegram messages contain a masked phone and application summary only. National ID, KYC files,
+  and verification values stay out of Telegram. The webhook is protected by an optional Telegram
+  secret header and updates the application timeline transactionally.
+- Existing PIN/session helpers and `protectedProcedure`/`staffProcedure` remain available for
+  legacy operations pages, but they are no longer part of the customer journey.
 
 ## Storage
 

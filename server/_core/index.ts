@@ -6,6 +6,8 @@ import { publicPlatformScript } from "./publicConfig";
 import { appRouter } from "../routers";
 import { createContext } from "./context";
 import { serveStatic, setupVite } from "./vite";
+import { configureTelegramWebhook } from "../telegram";
+import { handleTelegramWebhook } from "../telegramWebhook";
 
 async function startServer() {
   const app = express();
@@ -15,7 +17,23 @@ async function startServer() {
   app.use(express.urlencoded({ limit: "50mb", extended: true }));
   app.get("/api/health", (_req, res) => res.json({ status: "ok" }));
   app.get("/api/platform/config.js", (_req, res) => {
-    res.set("Cache-Control", "no-store").type("application/javascript").send(publicPlatformScript());
+    res
+      .set("Cache-Control", "no-store")
+      .type("application/javascript")
+      .send(publicPlatformScript());
+  });
+  app.post("/api/telegram/webhook", (req, res) => {
+    const expectedSecret = process.env.TELEGRAM_WEBHOOK_SECRET?.trim();
+    const receivedSecret = req.headers["x-telegram-bot-api-secret-token"];
+    if (expectedSecret && receivedSecret !== expectedSecret) {
+      res.status(401).json({ error: "Unauthorized" });
+      return;
+    }
+
+    res.sendStatus(200);
+    void handleTelegramWebhook(req.body).catch(error => {
+      console.error("[Telegram] Webhook processing failed", error);
+    });
   });
   // tRPC API
   app.use(
@@ -33,9 +51,21 @@ async function startServer() {
   }
 
   const port = Number(process.env.PORT || "3000");
-  if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error("Invalid PORT");
-  server.on("error", error => { console.error("Server failed:", error.message); process.exit(1); });
-  server.listen(port, "0.0.0.0", () => console.log(`Server listening on port ${port}`));
+  if (!Number.isInteger(port) || port < 1 || port > 65535)
+    throw new Error("Invalid PORT");
+  server.on("error", error => {
+    console.error("Server failed:", error.message);
+    process.exit(1);
+  });
+  server.listen(port, "0.0.0.0", () => {
+    console.log(`Server listening on port ${port}`);
+    void configureTelegramWebhook().catch(error =>
+      console.error("[Telegram] Webhook setup failed", error)
+    );
+  });
 }
 
-startServer().catch(error => { console.error(error); process.exit(1); });
+startServer().catch(error => {
+  console.error(error);
+  process.exit(1);
+});

@@ -9,8 +9,6 @@ import Eligibility from "./pages/Eligibility";
 import CalculatorPage from "./pages/CalculatorPage";
 import Apply from "./pages/Apply";
 import Track from "./pages/Track";
-import Login from "./pages/Login";
-import Register from "./pages/Register";
 import Dashboard from "./pages/Dashboard";
 import ApplicationDetail from "./pages/ApplicationDetail";
 import Ops from "./pages/Ops";
@@ -23,10 +21,11 @@ function Router() {
       <Route path="/calculator" component={CalculatorPage} />
       <Route path="/apply" component={Apply} />
       <Route path="/track" component={Track} />
-      <Route path="/login" component={Login} />
-      <Route path="/register" component={Register} />
       <Route path="/dashboard" component={Dashboard} />
-      <Route path="/dashboard/applications/:reference" component={ApplicationDetail} />
+      <Route
+        path="/dashboard/applications/:reference"
+        component={ApplicationDetail}
+      />
       <Route path="/ops" component={Ops} />
       <Route path="/404" component={NotFound} />
       <Route component={NotFound} />

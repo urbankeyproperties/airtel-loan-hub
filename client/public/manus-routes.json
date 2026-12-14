@@ -3,10 +3,8 @@
     { "path": "/", "title": "Airtel Loan Hub" },
     { "path": "/eligibility", "title": "Check your limit" },
     { "path": "/calculator", "title": "Repayment calculator" },
-    { "path": "/apply", "title": "Apply for a loan" },
+    { "path": "/apply", "title": "Apply without an account" },
     { "path": "/track", "title": "Track application" },
-    { "path": "/login", "title": "Sign in" },
-    { "path": "/register", "title": "Create an account" },
     { "path": "/dashboard", "title": "Your dashboard" },
     { "path": "/dashboard/applications/:reference", "title": "Application detail" },
     { "path": "/ops", "title": "Operations console" }

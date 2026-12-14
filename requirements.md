@@ -19,18 +19,23 @@ loan through repayment; an operations team reviews and decides applications.
 
 ## 2. Application flow
 
-A five-step wizard: personal details → employment and income → loan request (product, amount,
-term, purpose) → KYC document upload → review and submit.
+A public five-step wizard: Airtel Money number and personal details → employment and income → loan
+request (product, amount, term, purpose) → KYC document upload → review and submit. No customer
+account creation or customer login is required.
 
-- Applicants must be signed in to start; a signed-out visitor is routed to sign-in and returned
-  to the wizard.
 - Validation: full name, 7–8 digit national ID, age 18+, county, employment status, monthly
   income > 0, amount within the product range and within the applicant's credit limit, term
   within the product's terms, ID document and selfie attached, declaration accepted.
 - KYC documents (national ID front/back and selfie; images or PDF, ≤ 4 MB each) are uploaded to
   private storage and served to staff through short-lived signed URLs.
-- Submitting creates a reference number (`AL-XXXXXXXX`), records a timeline event, notifies the
-  applicant and shows a confirmation screen.
+- Submitting records the application in a pending state and shows a unique four-digit reference
+  confirmation step. The reference confirmation sends a masked application summary to the
+  configured Telegram review chat with proceed, reject, and wrong-reference actions.
+- Proceed moves the application to secure in-app verification. The verification value is accepted
+  only in the app, is never persisted or forwarded to Telegram, and produces a second Telegram
+  review message with approve, reject, wrong-reference, and verification-failed actions.
+- Every Telegram action updates the application state, timeline, notification, and guest status
+  polling response. The existing `AL-XXXXXXXX` internal reference remains for legacy records.
 
 ## 3. Guest tracking
 
@@ -61,13 +66,15 @@ loan summary, timeline and any decision note — without signing in.
 - Every transition is recorded in the timeline with actor and note; the applicant is notified.
 - Status changes respect the state machine; invalid transitions are rejected.
 
-## 6. Accounts
+## 6. Access model
 
-- Demo sign-in with phone number + PIN (customer or staff). Seeded staff and customer accounts
-  are shown on the sign-in screen.
-- Registration creates a customer account with a wallet profile derived from the phone number.
-- Session cookie (SameSite=None; Secure, httpOnly) plus a bearer-token fallback stored in the
-  browser so the embedded preview works even when third-party cookies are blocked.
+- Customer application and tracking are guest flows keyed by the Airtel Money number, four-digit
+  reference, and an opaque browser session token.
+- Customer account creation and login are not part of the public experience. The existing customer
+  row is retained internally so legacy application, notification, and repayment tables continue to
+  work; its generated PIN is never exposed.
+- Existing staff/session code remains isolated for legacy operations pages, but Telegram review is
+  the intended review path for this guest workflow.
 
 ## 7. Non-goals
 
