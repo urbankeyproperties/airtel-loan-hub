@@ -13,7 +13,7 @@
 client/src/pages/Home.tsx                     page shell, brand panel, form/receipt switch
 client/src/components/loan/
   LoanApplicationForm.tsx                     form state, validation, tRPC mutation
-  ApplicationReceipt.tsx                      confirmation view
+  ApplicationReceipt.tsx                      reference and verification-code flow
 shared/loan.ts                                schema, limits, repayment options, formatting
 server/routers.ts                             loans.submit (public, rate limited)
 server/db.ts                                  createLoanApplication
@@ -25,7 +25,9 @@ drizzle/schema.ts                             loanApplications table
 1. The form holds string values and validates them with `loanApplicationSchema.safeParse`.
 2. Valid values go through `trpc.loans.submit`, which revalidates the same schema.
 3. The server normalises the phone number, generates a reference, inserts a row and returns the reference.
-4. The client builds a receipt from the submitted values and the returned reference.
+4. The client shows the four-digit reference, requires it to be re-entered, then asks for a six-digit verification code before showing the verified state.
+
+The reference and code checks are currently client-side flow validation. A production SMS/OTP provider and server-side verification mutation should replace the local six-digit acceptance rule before launch.
 
 ## Design
 

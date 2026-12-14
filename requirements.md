@@ -25,9 +25,13 @@ The form collects exactly four required fields:
 
 A successful submission stores the application and shows a receipt with:
 
-- a unique reference in the format `AL-YYMMDD-XXXX`;
+- a unique four-digit reference number;
 - the applicant's name, loan amount and repayment period;
-- a note that the credit team will contact the applicant on the supplied phone number.
+- a reference-number confirmation step with a `Proceed to verification` button;
+- a verification-code step with a `Verify code` button;
+- a final verified state that confirms the application reference and contact number.
+
+The current build validates that the entered reference matches the generated reference and that the verification code contains six digits. Delivery and server-side verification of the code are not connected until an SMS/OTP provider is configured.
 
 "Start another application" returns to a blank form.
 

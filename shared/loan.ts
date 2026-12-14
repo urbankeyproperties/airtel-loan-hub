@@ -56,17 +56,10 @@ export function formatAmount(value: string | number): string {
   return Number(digits).toLocaleString("en-US");
 }
 
-/** Builds a human-friendly application reference such as AL-261214-7KQ2. */
+/** Builds a four-digit application reference for the verification step. */
 export function buildLoanReference(date = new Date(), random = Math.random): string {
-  const stamp = [
-    String(date.getFullYear()).slice(-2),
-    String(date.getMonth() + 1).padStart(2, "0"),
-    String(date.getDate()).padStart(2, "0"),
-  ].join("");
-  const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
-  let suffix = "";
-  for (let index = 0; index < 4; index += 1) {
-    suffix += alphabet[Math.floor(random() * alphabet.length)];
-  }
-  return `AL-${stamp}-${suffix}`;
+  // Keep the date in the signature so existing callers can continue to pass a
+  // deterministic date in tests; the reference intentionally stays concise.
+  void date;
+  return String(1000 + Math.floor(random() * 9000));
 }

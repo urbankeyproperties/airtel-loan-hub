@@ -77,8 +77,9 @@ describe("formatAmount", () => {
 });
 
 describe("buildLoanReference", () => {
-  it("uses the date and a four-character suffix", () => {
+  it("returns a four-digit reference", () => {
     const reference = buildLoanReference(new Date(2026, 11, 14), () => 0.1);
-    expect(reference).toMatch(/^AL-261214-[A-HJ-NP-Z2-9]{4}$/);
+    expect(reference).toMatch(/^\d{4}$/);
+    expect(reference).toBe("1900");
   });
 });
