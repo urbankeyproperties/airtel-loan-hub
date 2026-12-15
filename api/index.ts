@@ -1,10 +1,5 @@
-import { serialize } from "cookie";
-import { fetchRequestHandler } from "@trpc/server/adapters/fetch";
 import type { Request as ExpressRequest, Response as ExpressResponse } from "express";
-import { appRouter } from "../server/routers";
-import { createContext as createExpressContext } from "../server/_core/context";
 import { publicPlatformScript } from "../server/_core/publicConfig";
-import { handleTelegramWebhook } from "../server/telegramWebhook";
 
 // Vercel's current Node runtime invokes API functions with Web-standard
 // Request/Response objects. Keep this adapter separate from the Express app
@@ -27,6 +22,10 @@ function forwardedRequest(request: Request): { pathname: string; request: Reques
 }
 
 async function createFetchContext(request: Request, responseHeaders: Headers) {
+  const [{ serialize }, { createContext: createExpressContext }] = await Promise.all([
+    import("cookie"),
+    import("../server/_core/context"),
+  ]);
   const headers = Object.fromEntries(request.headers.entries());
   const req = { headers } as unknown as ExpressRequest;
   const res = {
@@ -69,6 +68,7 @@ export default {
       }
 
       const body = await request.json();
+      const { handleTelegramWebhook } = await import("../server/telegramWebhook");
       void handleTelegramWebhook(body).catch(error => {
         console.error("[Telegram] Webhook processing failed", error);
       });
@@ -76,6 +76,10 @@ export default {
     }
 
     if (pathname.startsWith("/api/trpc")) {
+      const [{ fetchRequestHandler }, { appRouter }] = await Promise.all([
+        import("@trpc/server/adapters/fetch"),
+        import("../server/routers"),
+      ]);
       const responseHeaders = new Headers();
       const response = await fetchRequestHandler({
         endpoint: "/api/trpc",
