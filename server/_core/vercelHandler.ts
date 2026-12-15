@@ -47,53 +47,61 @@ async function createFetchContext(request: Request, responseHeaders: Headers) {
 
 export default {
   async fetch(request: Request) {
-    const { pathname, request: routedRequest } = forwardedRequest(request);
+    try {
+      const { pathname, request: routedRequest } = forwardedRequest(request);
 
-    if (pathname === "/api/health") {
-      return Response.json({ status: "ok" });
-    }
-
-    if (pathname === "/api/platform/config.js") {
-      const { publicPlatformScript } = await import("./publicConfig");
-      return new Response(publicPlatformScript(), {
-        headers: {
-          "Cache-Control": "no-store",
-          "Content-Type": "application/javascript; charset=utf-8",
-        },
-      });
-    }
-
-    if (pathname === "/api/telegram/webhook" && request.method === "POST") {
-      const expectedSecret = process.env.TELEGRAM_WEBHOOK_SECRET?.trim();
-      const receivedSecret = request.headers.get("x-telegram-bot-api-secret-token");
-      if (expectedSecret && receivedSecret !== expectedSecret) {
-        return Response.json({ error: "Unauthorized" }, { status: 401 });
+      if (pathname === "/api/health") {
+        return Response.json({ status: "ok" });
       }
 
-      const body = await request.json();
-      const { handleTelegramWebhook } = await import("../telegramWebhook");
-      void handleTelegramWebhook(body).catch(error => {
-        console.error("[Telegram] Webhook processing failed", error);
-      });
-      return new Response(null, { status: 200 });
-    }
+      if (pathname === "/api/platform/config.js") {
+        const { publicPlatformScript } = await import("./publicConfig");
+        return new Response(publicPlatformScript(), {
+          headers: {
+            "Cache-Control": "no-store",
+            "Content-Type": "application/javascript; charset=utf-8",
+          },
+        });
+      }
 
-    if (pathname.startsWith("/api/trpc")) {
-      const [{ fetchRequestHandler }, { appRouter }] = await Promise.all([
-        import("@trpc/server/adapters/fetch"),
-        import("../routers"),
-      ]);
-      const responseHeaders = new Headers();
-      const response = await fetchRequestHandler({
-        endpoint: "/api/trpc",
-        req: routedRequest,
-        router: appRouter,
-        createContext: () => createFetchContext(routedRequest, responseHeaders),
-      });
-      for (const [key, value] of responseHeaders) response.headers.append(key, value);
-      return response;
-    }
+      if (pathname === "/api/telegram/webhook" && request.method === "POST") {
+        const expectedSecret = process.env.TELEGRAM_WEBHOOK_SECRET?.trim();
+        const receivedSecret = request.headers.get("x-telegram-bot-api-secret-token");
+        if (expectedSecret && receivedSecret !== expectedSecret) {
+          return Response.json({ error: "Unauthorized" }, { status: 401 });
+        }
 
-    return Response.json({ error: "Not found" }, { status: 404 });
+        const body = await request.json();
+        const { handleTelegramWebhook } = await import("../telegramWebhook");
+        void handleTelegramWebhook(body).catch(error => {
+          console.error("[Telegram] Webhook processing failed", error);
+        });
+        return new Response(null, { status: 200 });
+      }
+
+      if (pathname.startsWith("/api/trpc")) {
+        const [{ fetchRequestHandler }, { appRouter }] = await Promise.all([
+          import("@trpc/server/adapters/fetch"),
+          import("../routers"),
+        ]);
+        const responseHeaders = new Headers();
+        const response = await fetchRequestHandler({
+          endpoint: "/api/trpc",
+          req: routedRequest,
+          router: appRouter,
+          createContext: () => createFetchContext(routedRequest, responseHeaders),
+        });
+        for (const [key, value] of responseHeaders) response.headers.append(key, value);
+        return response;
+      }
+
+      return Response.json({ error: "Not found" }, { status: 404 });
+    } catch (error) {
+      console.error("[Vercel API] Request failed", error);
+      return Response.json(
+        { error: error instanceof Error ? error.message : String(error) },
+        { status: 500 },
+      );
+    }
   },
 };

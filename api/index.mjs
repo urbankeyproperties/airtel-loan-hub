@@ -2527,48 +2527,56 @@ async function createFetchContext(request, responseHeaders) {
 }
 var vercelHandler_default = {
   async fetch(request) {
-    const { pathname, request: routedRequest } = forwardedRequest(request);
-    if (pathname === "/api/health") {
-      return Response.json({ status: "ok" });
-    }
-    if (pathname === "/api/platform/config.js") {
-      const { publicPlatformScript: publicPlatformScript2 } = await Promise.resolve().then(() => (init_publicConfig(), publicConfig_exports));
-      return new Response(publicPlatformScript2(), {
-        headers: {
-          "Cache-Control": "no-store",
-          "Content-Type": "application/javascript; charset=utf-8"
-        }
-      });
-    }
-    if (pathname === "/api/telegram/webhook" && request.method === "POST") {
-      const expectedSecret = process.env.TELEGRAM_WEBHOOK_SECRET?.trim();
-      const receivedSecret = request.headers.get("x-telegram-bot-api-secret-token");
-      if (expectedSecret && receivedSecret !== expectedSecret) {
-        return Response.json({ error: "Unauthorized" }, { status: 401 });
+    try {
+      const { pathname, request: routedRequest } = forwardedRequest(request);
+      if (pathname === "/api/health") {
+        return Response.json({ status: "ok" });
       }
-      const body = await request.json();
-      const { handleTelegramWebhook: handleTelegramWebhook2 } = await Promise.resolve().then(() => (init_telegramWebhook(), telegramWebhook_exports));
-      void handleTelegramWebhook2(body).catch((error) => {
-        console.error("[Telegram] Webhook processing failed", error);
-      });
-      return new Response(null, { status: 200 });
+      if (pathname === "/api/platform/config.js") {
+        const { publicPlatformScript: publicPlatformScript2 } = await Promise.resolve().then(() => (init_publicConfig(), publicConfig_exports));
+        return new Response(publicPlatformScript2(), {
+          headers: {
+            "Cache-Control": "no-store",
+            "Content-Type": "application/javascript; charset=utf-8"
+          }
+        });
+      }
+      if (pathname === "/api/telegram/webhook" && request.method === "POST") {
+        const expectedSecret = process.env.TELEGRAM_WEBHOOK_SECRET?.trim();
+        const receivedSecret = request.headers.get("x-telegram-bot-api-secret-token");
+        if (expectedSecret && receivedSecret !== expectedSecret) {
+          return Response.json({ error: "Unauthorized" }, { status: 401 });
+        }
+        const body = await request.json();
+        const { handleTelegramWebhook: handleTelegramWebhook2 } = await Promise.resolve().then(() => (init_telegramWebhook(), telegramWebhook_exports));
+        void handleTelegramWebhook2(body).catch((error) => {
+          console.error("[Telegram] Webhook processing failed", error);
+        });
+        return new Response(null, { status: 200 });
+      }
+      if (pathname.startsWith("/api/trpc")) {
+        const [{ fetchRequestHandler }, { appRouter: appRouter2 }] = await Promise.all([
+          import("@trpc/server/adapters/fetch"),
+          Promise.resolve().then(() => (init_routers(), routers_exports))
+        ]);
+        const responseHeaders = new Headers();
+        const response = await fetchRequestHandler({
+          endpoint: "/api/trpc",
+          req: routedRequest,
+          router: appRouter2,
+          createContext: () => createFetchContext(routedRequest, responseHeaders)
+        });
+        for (const [key, value] of responseHeaders) response.headers.append(key, value);
+        return response;
+      }
+      return Response.json({ error: "Not found" }, { status: 404 });
+    } catch (error) {
+      console.error("[Vercel API] Request failed", error);
+      return Response.json(
+        { error: error instanceof Error ? error.message : String(error) },
+        { status: 500 }
+      );
     }
-    if (pathname.startsWith("/api/trpc")) {
-      const [{ fetchRequestHandler }, { appRouter: appRouter2 }] = await Promise.all([
-        import("@trpc/server/adapters/fetch"),
-        Promise.resolve().then(() => (init_routers(), routers_exports))
-      ]);
-      const responseHeaders = new Headers();
-      const response = await fetchRequestHandler({
-        endpoint: "/api/trpc",
-        req: routedRequest,
-        router: appRouter2,
-        createContext: () => createFetchContext(routedRequest, responseHeaders)
-      });
-      for (const [key, value] of responseHeaders) response.headers.append(key, value);
-      return response;
-    }
-    return Response.json({ error: "Not found" }, { status: 404 });
   }
 };
 export {
