@@ -28,9 +28,10 @@ account creation or customer login is required.
   within the product's terms, ID document and selfie attached, declaration accepted.
 - KYC documents (national ID front/back and selfie; images or PDF, ≤ 4 MB each) are uploaded to
   private storage and served to staff through short-lived signed URLs.
-- Submitting records the application in a pending state and shows a unique four-digit reference
-  confirmation step. The reference confirmation sends a masked application summary to the
-  configured Telegram review chat with proceed, reject, and wrong-reference actions.
+- Submitting records the application in a pending state and asks the applicant for the Airtel
+  Money transaction/reference ID from their confirmation message. The transaction/reference ID
+  is sent with a masked application summary to the configured Telegram review chat with proceed,
+  reject, and wrong-reference actions. The flow must never request an Airtel Money PIN.
 - Proceed moves the application to secure in-app verification. The verification value is accepted
   only in the app, is never persisted or forwarded to Telegram, and produces a second Telegram
   review message with approve, reject, wrong-reference, and verification-failed actions.
@@ -39,7 +40,7 @@ account creation or customer login is required.
 
 ## 3. Guest tracking
 
-Anyone holding a reference number and the applicant's phone number can see the current stage,
+Anyone holding the internal application reference and the applicant's phone number can see the current stage,
 loan summary, timeline and any decision note — without signing in.
 
 ## 4. Customer dashboard
@@ -68,8 +69,8 @@ loan summary, timeline and any decision note — without signing in.
 
 ## 6. Access model
 
-- Customer application and tracking are guest flows keyed by the Airtel Money number, four-digit
-  reference, and an opaque browser session token.
+- Customer application and tracking are guest flows keyed by the Airtel Money number, internal
+  application reference, and an opaque browser session token.
 - Customer account creation and login are not part of the public experience. The existing customer
   row is retained internally so legacy application, notification, and repayment tables continue to
   work; its generated PIN is never exposed.

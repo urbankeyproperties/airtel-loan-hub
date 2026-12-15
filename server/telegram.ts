@@ -12,7 +12,7 @@ type TelegramMessage = { message_id: number };
 
 type ReviewApplication = {
   reference: string;
-  referenceCode: string | null;
+  transactionReference: string | null;
   guestToken: string;
   fullName: string;
   phone: string;
@@ -82,13 +82,15 @@ function referenceText(application: ReviewApplication) {
     `Loan: ${money(application.amount)} · ${application.termMonths} month(s)`,
     `Product: ${escapeHtml(application.product)}`,
     `Purpose: ${escapeHtml(application.purpose)}`,
-    `Reference: <code>${application.referenceCode ?? "—"}</code>`,
+    `Airtel Money transaction/reference: <code>${escapeHtml(application.transactionReference ?? "—")}</code>`,
     "",
     "No national ID, document, or OTP value is sent to Telegram.",
   ].join("\n");
 }
 
-export async function sendReferenceReview(application: ReviewApplication) {
+export async function sendTransactionReferenceReview(
+  application: ReviewApplication
+) {
   const auth = credentials();
   if (!auth) return null;
   const message = await callTelegram<TelegramMessage>("sendMessage", {

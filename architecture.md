@@ -38,8 +38,9 @@ drizzle/schema.ts  users, sessions, applications, documents, application_events,
 - **users**: phone (unique), fullName, pinHash, role (customer|staff), creditScore,
   creditLimit, walletBalance, monthlyInflow, tenureMonths.
 - **sessions**: opaque 48-char token, userId, expiresAt (30 days).
-- **applications**: internal reference (unique), optional four-digit referenceCode, optional
-  guestToken, userId (internal customer row), guestState, product, status, amount, termMonths,
+- **applications**: internal reference (unique), optional applicant-supplied Airtel Money
+  transaction/reference ID, optional guestToken, userId (internal customer row), guestState,
+  product, status, amount, termMonths,
   computed interest/serviceFee/monthlyPayment/totalRepayable, KYC fields, decision note, reviewer,
   reviewedAt, disbursedAt, Telegram message ID, and verification timestamp.
 - **documents**: applicationId, kind, fileName, mimeType, size, storageKey (private/) or
@@ -58,8 +59,10 @@ transaction.
 - Customers enter directly into the public application wizard; no customer login or registration
   is exposed. A hidden internally generated customer row preserves existing foreign-key ownership
   for notifications, documents, and repayments.
-- Each guest application receives a four-digit reference and a 48-character browser token. The
-  token is used only for guest status polling and is not included in Telegram messages.
+- Each guest application receives an internal application reference and a 48-character browser
+  token. The applicant supplies an Airtel Money transaction/reference ID before Telegram review;
+  no wallet PIN is requested. The token is used only for guest status polling and is not included
+  in Telegram messages.
 - Telegram messages contain a masked phone and application summary only. National ID, KYC files,
   and verification values stay out of Telegram. The webhook is protected by an optional Telegram
   secret header and updates the application timeline transactionally.

@@ -177,8 +177,10 @@ export default function Apply() {
   >("form");
   const [error, setError] = useState<string | null>(null);
   const [guestToken, setGuestToken] = useState<string | null>(null);
-  const [referenceCode, setReferenceCode] = useState<string | null>(null);
-  const [enteredReference, setEnteredReference] = useState("");
+  const [applicationReference, setApplicationReference] = useState<
+    string | null
+  >(null);
+  const [transactionReference, setTransactionReference] = useState("");
   const [otp, setOtp] = useState("");
   const [form, setForm] = useState<FormState>({
     phone: "",
@@ -219,21 +221,22 @@ export default function Apply() {
   const guestSubmit = trpc.loans.submitGuestApplication.useMutation({
     onSuccess: data => {
       setGuestToken(data.guestToken);
-      setReferenceCode(data.referenceCode);
-      setEnteredReference("");
+      setApplicationReference(data.reference);
+      setTransactionReference("");
       setPhase("reference");
       setError(null);
       window.scrollTo({ top: 0, behavior: "smooth" });
     },
     onError: mutationError => setError(mutationError.message),
   });
-  const referenceSubmit = trpc.loans.submitReference.useMutation({
-    onSuccess: () => {
-      setPhase("waiting");
-      setError(null);
-    },
-    onError: mutationError => setError(mutationError.message),
-  });
+  const transactionReferenceSubmit =
+    trpc.loans.submitTransactionReference.useMutation({
+      onSuccess: () => {
+        setPhase("waiting");
+        setError(null);
+      },
+      onError: mutationError => setError(mutationError.message),
+    });
   const otpSubmit = trpc.loans.submitGuestOtp.useMutation({
     onSuccess: () => {
       setPhase("waiting");
@@ -284,7 +287,8 @@ export default function Apply() {
               {phase === "reference" ? "One last check" : "Application review"}
             </p>
             <h1 className="mt-2 font-display text-[32px] font-bold leading-tight tracking-[-0.04em]">
-              {phase === "reference" && "Enter your 4-digit reference number."}
+              {phase === "reference" &&
+                "Enter your Airtel Money transaction/reference ID."}
               {phase === "waiting" && "Your application is being reviewed."}
               {phase === "otp" && "Complete secure verification."}
               {phase === "complete" &&
@@ -293,15 +297,8 @@ export default function Apply() {
                   : "Your application was not approved.")}
             </h1>
             <p className="mt-3 max-w-xl text-[14.5px] leading-relaxed text-muted-foreground">
-              {phase === "reference" && (
-                <>
-                  Enter{" "}
-                  <span className="font-mono font-semibold text-ink">
-                    {referenceCode}
-                  </span>{" "}
-                  below to send your application to the review team.
-                </>
-              )}
+              {phase === "reference" &&
+                "Enter the transaction/reference ID from your Airtel Money confirmation message to send your application to the review team."}
               {phase === "waiting" &&
                 (currentState === "otp_review"
                   ? "Your verification was submitted securely. The review team will update this page."
@@ -316,10 +313,10 @@ export default function Apply() {
 
             <div className="mt-8 flex flex-wrap items-center gap-3 rounded-xl border border-ink/15 bg-paper/70 px-5 py-4">
               <span className="font-mono text-[10px] uppercase tracking-[0.16em] text-muted-foreground">
-                Reference
+                Application reference
               </span>
               <span className="font-mono text-xl font-bold tracking-[0.06em]">
-                {referenceCode ?? statusQuery.data?.referenceCode ?? "—"}
+                {applicationReference ?? statusQuery.data?.reference ?? "—"}
               </span>
             </div>
 
@@ -329,41 +326,39 @@ export default function Apply() {
                 onSubmit={event => {
                   event.preventDefault();
                   if (!guestToken) return;
-                  referenceSubmit.mutate({
+                  transactionReferenceSubmit.mutate({
                     guestToken,
-                    referenceCode: enteredReference,
+                    transactionReference,
                   });
                 }}
               >
                 <label
-                  htmlFor="reference-code"
+                  htmlFor="transaction-reference"
                   className="eyebrow text-muted-foreground"
                 >
-                  4-digit reference number
+                  Airtel Money transaction/reference ID
                 </label>
                 <input
-                  id="reference-code"
-                  value={enteredReference}
+                  id="transaction-reference"
+                  value={transactionReference}
                   onChange={event =>
-                    setEnteredReference(
-                      event.target.value.replace(/\D/g, "").slice(0, 4)
-                    )
+                    setTransactionReference(event.target.value.slice(0, 120))
                   }
-                  inputMode="numeric"
-                  placeholder="0000"
-                  className={cn(inputClass, "mt-2 font-mono tracking-[0.2em]")}
+                  placeholder="e.g. QH12AB34CD"
+                  className={cn(inputClass, "mt-2 font-mono")}
                 />
                 <Button
                   type="submit"
                   disabled={
-                    referenceSubmit.isPending || enteredReference.length !== 4
+                    transactionReferenceSubmit.isPending ||
+                    transactionReference.trim().length < 3
                   }
                   className="mt-4 rounded-full bg-brand px-6 py-5 font-semibold hover:bg-brand-deep"
                 >
-                  {referenceSubmit.isPending ? (
+                  {transactionReferenceSubmit.isPending ? (
                     <Loader2 className="h-4 w-4 animate-spin" />
                   ) : (
-                    "Submit reference"
+                    "Submit transaction ID"
                   )}
                 </Button>
               </form>
@@ -415,8 +410,8 @@ export default function Apply() {
               </p>
             )}
             <p className="mt-8 text-[12px] leading-relaxed text-muted-foreground">
-              You may close this page and return using the four-digit reference
-              and your Airtel Money number.
+              You may close this page and return using the application reference
+              shown above and your Airtel Money number.
             </p>
           </div>
         </main>

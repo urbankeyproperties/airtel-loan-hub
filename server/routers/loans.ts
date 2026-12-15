@@ -40,7 +40,7 @@ import { storageGetSignedUrl, storagePutPrivate } from "../storage";
 import {
   isTelegramConfigured,
   sendOtpReview,
-  sendReferenceReview,
+  sendTransactionReferenceReview,
 } from "../telegram";
 
 const MAX_DOCUMENT_BYTES = 4 * 1024 * 1024;
@@ -181,7 +181,7 @@ function telegramApplication(
     throw new Error("Guest application not found");
   return {
     reference: found.application.reference,
-    referenceCode: found.application.referenceCode,
+    transactionReference: found.application.transactionReference,
     guestToken: found.application.guestToken,
     fullName: found.application.fullName,
     phone: found.user.phone,
@@ -305,13 +305,13 @@ export const loansRouter = router({
           monthlyIncome: input.monthlyIncome,
           existingObligations: input.existingObligations,
           guestToken,
-          guestState: "awaiting_reference",
+          guestState: "awaiting_transaction_reference",
         },
         stored
       );
 
       return {
-        referenceCode: created.referenceCode,
+        reference: created.reference,
         guestToken: created.guestToken,
         quote: quoteLoan(input.productId, input.amount, input.termMonths),
       };
@@ -328,20 +328,26 @@ export const loansRouter = router({
         });
       return {
         reference: found.application.reference,
-        referenceCode: found.application.referenceCode,
+        transactionReference: found.application.transactionReference,
         state: found.application.guestState,
         status: found.application.status,
         updatedAt: found.application.updatedAt,
       };
     }),
 
-  submitReference: publicProcedure
+  submitTransactionReference: publicProcedure
     .input(
       z.object({
         guestToken: guestTokenSchema,
-        referenceCode: z
+        transactionReference: z
           .string()
-          .regex(/^\d{4}$/, "Enter the 4-digit reference number."),
+          .trim()
+          .min(3, "Enter your Airtel Money transaction/reference ID.")
+          .max(120)
+          .regex(
+            /^[A-Za-z0-9][A-Za-z0-9 _./-]*$/,
+            "Enter a valid transaction/reference ID."
+          ),
       })
     )
     .mutation(async ({ input }) => {
@@ -351,14 +357,8 @@ export const loansRouter = router({
           code: "NOT_FOUND",
           message: "Application session not found.",
         });
-      if (found.application.guestState !== "awaiting_reference") {
+      if (found.application.guestState !== "awaiting_transaction_reference") {
         return { state: found.application.guestState };
-      }
-      if (found.application.referenceCode !== input.referenceCode) {
-        throw new TRPCError({
-          code: "BAD_REQUEST",
-          message: "That 4-digit reference number does not match.",
-        });
       }
       if (!isTelegramConfigured()) {
         throw new TRPCError({
@@ -367,7 +367,11 @@ export const loansRouter = router({
         });
       }
 
-      const messageId = await sendReferenceReview(telegramApplication(found));
+      const transactionReference = input.transactionReference.trim();
+      const messageId = await sendTransactionReferenceReview({
+        ...telegramApplication(found),
+        transactionReference,
+      });
       if (!messageId)
         throw new TRPCError({
           code: "INTERNAL_SERVER_ERROR",
@@ -376,10 +380,11 @@ export const loansRouter = router({
       await updateGuestReviewState(found.application.id, {
         guestState: "telegram_review",
         message:
-          "Reference confirmed. The application is waiting for analyst review.",
+          "Airtel Money transaction/reference ID received. The application is waiting for analyst review.",
         actorRole: "system",
         actorName: "Airtel Loan Hub",
         telegramMessageId: messageId,
+        transactionReference,
       });
       return { state: "telegram_review" as const };
     }),
@@ -677,8 +682,7 @@ export const loansRouter = router({
       const product = PRODUCT_MAP[found.application.product as ProductId];
 
       return {
-        reference:
-          found.application.referenceCode ?? found.application.reference,
+        reference: found.application.reference,
         status: found.application.status,
         statusMeta: STATUS_META[found.application.status as LoanStatus],
         stageIndex,

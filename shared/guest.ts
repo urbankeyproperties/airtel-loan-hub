@@ -1,5 +1,5 @@
 export type GuestReviewState =
-  | "awaiting_reference"
+  | "awaiting_transaction_reference"
   | "telegram_review"
   | "awaiting_otp"
   | "otp_review"
@@ -8,7 +8,7 @@ export type GuestReviewState =
   | "declined";
 
 export const GUEST_REVIEW_STATES: GuestReviewState[] = [
-  "awaiting_reference",
+  "awaiting_transaction_reference",
   "telegram_review",
   "awaiting_otp",
   "otp_review",

@@ -1,4 +1,4 @@
-import { randomBytes, randomInt } from "node:crypto";
+import { randomBytes } from "node:crypto";
 import { and, desc, eq, gte, like, or, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/mysql2";
 import mysql from "mysql2/promise";
@@ -116,10 +116,6 @@ export function generateReference(): string {
     code += REFERENCE_ALPHABET[bytes[index] % REFERENCE_ALPHABET.length];
   }
   return `AL-${code}`;
-}
-
-export function generateReferenceCode(): string {
-  return randomInt(1000, 10_000).toString();
 }
 
 export function generateGuestToken(): string {
@@ -281,7 +277,7 @@ export type NewApplicationInput = {
   employer: string | null;
   monthlyIncome: number;
   existingObligations: number;
-  referenceCode?: string | null;
+  transactionReference?: string | null;
   guestToken?: string | null;
   guestState?: string;
 };
@@ -327,7 +323,6 @@ export async function createApplication(
 ): Promise<{
   id: number;
   reference: string;
-  referenceCode: string | null;
   guestToken: string | null;
 }> {
   const db = await requireDb();
@@ -335,13 +330,12 @@ export async function createApplication(
 
   for (let attempt = 0; attempt < 5; attempt += 1) {
     const reference = generateReference();
-    const referenceCode = input.referenceCode ?? generateReferenceCode();
     try {
       const id = await db.transaction(async rawTx => {
         const tx = rawTx as unknown as Tx;
         const result = await tx.insert(applications).values({
           reference,
-          referenceCode,
+          transactionReference: input.transactionReference ?? null,
           guestToken: input.guestToken ?? null,
           userId: input.userId,
           product: input.product,
@@ -401,7 +395,6 @@ export async function createApplication(
       return {
         id,
         reference,
-        referenceCode: input.referenceCode ?? referenceCode,
         guestToken: input.guestToken ?? null,
       };
     } catch (error) {
@@ -443,7 +436,7 @@ export async function findApplicationByPublicReference(reference: string) {
     .where(
       or(
         eq(applications.reference, value),
-        eq(applications.referenceCode, value)
+        eq(applications.transactionReference, value)
       )
     )
     .limit(1);
@@ -472,6 +465,7 @@ export async function updateGuestReviewState(
     decisionNote?: string | null;
     telegramMessageId?: number | null;
     otpSubmittedAt?: Date | null;
+    transactionReference?: string | null;
   }
 ) {
   const db = await requireDb();
@@ -493,6 +487,9 @@ export async function updateGuestReviewState(
           : {}),
         ...(input.otpSubmittedAt !== undefined
           ? { otpSubmittedAt: input.otpSubmittedAt }
+          : {}),
+        ...(input.transactionReference !== undefined
+          ? { transactionReference: input.transactionReference }
           : {}),
         ...(input.status === "approved" || input.status === "declined"
           ? { reviewedBy: input.actorName, reviewedAt: new Date() }

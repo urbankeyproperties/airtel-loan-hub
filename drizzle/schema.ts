@@ -51,8 +51,8 @@ export const applications = mysqlTable(
   {
     id: int("id").autoincrement().primaryKey(),
     reference: varchar("reference", { length: 16 }).notNull().unique(),
-    /** Four-digit code shown to a guest applicant before the Telegram review handoff. */
-    referenceCode: varchar("referenceCode", { length: 4 }).unique(),
+    /** Airtel Money transaction/reference ID supplied by the applicant. */
+    transactionReference: varchar("transactionReference", { length: 120 }),
     /** Opaque browser token used for guest status polling; never shown in Telegram. */
     guestToken: varchar("guestToken", { length: 64 }).unique(),
     userId: int("userId").notNull(),
@@ -69,7 +69,7 @@ export const applications = mysqlTable(
       .notNull(),
     /** Private workflow state used between the guest UI and Telegram reviewer. */
     guestState: varchar("guestState", { length: 32 })
-      .default("awaiting_reference")
+      .default("awaiting_transaction_reference")
       .notNull(),
 
     /** Requested terms. */

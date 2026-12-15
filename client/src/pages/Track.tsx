@@ -73,7 +73,7 @@ export default function Track() {
                     htmlFor="reference"
                     className="font-mono text-[9.5px] uppercase tracking-[0.16em] text-paper/55"
                   >
-                    Reference number
+                    Application reference
                   </label>
                   <input
                     id="reference"
@@ -81,7 +81,7 @@ export default function Track() {
                     onChange={event =>
                       setReference(event.target.value.toUpperCase())
                     }
-                    placeholder="4-digit code"
+                    placeholder="AL-XXXXXXXX"
                     className="mt-2 h-12 w-full rounded-lg border border-white/25 bg-ink/40 px-4 font-mono text-[15px] tracking-[0.08em] text-paper placeholder:text-paper/35 focus:border-white focus:outline-none"
                   />
                 </div>
@@ -131,10 +131,10 @@ export default function Track() {
           {!data && !result.isError && (
             <div className="mx-auto max-w-lg rounded-2xl border border-dashed border-ink/20 bg-white/60 p-8 text-center">
               <p className="font-display text-lg font-semibold">
-                Your reference is on the confirmation screen
+                Your application reference is on the confirmation screen
               </p>
               <p className="mt-2 text-[13.5px] leading-relaxed text-muted-foreground">
-                Use the four-digit reference shown after you submit your
+                Use the application reference shown after you submit your
                 application. Keep this page open to see secure review updates.
               </p>
               <Button
@@ -247,7 +247,7 @@ export default function Track() {
                   <p className="text-[13px] leading-relaxed text-muted-foreground">
                     Need to change something on this application? Call{" "}
                     <span className="font-semibold text-ink">100</span> and
-                    quote the four-digit reference to the support desk.
+                    quote the application reference to the support desk.
                   </p>
                   <Button
                     asChild
