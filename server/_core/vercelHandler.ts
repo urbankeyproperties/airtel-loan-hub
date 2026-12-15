@@ -21,20 +21,23 @@ function forwardedRequest(request: Request): { pathname: string; request: Reques
 }
 
 async function createFetchContext(request: Request, responseHeaders: Headers) {
-  const [{ serialize }, { createContext: createExpressContext }] = await Promise.all([
+  const [{ default: cookie }, { createContext: createExpressContext }] = await Promise.all([
     import("cookie"),
-    import("../server/_core/context"),
+    import("./context"),
   ]);
+  const serializeCookie = (cookie as unknown as {
+    serialize(name: string, value: string, options?: Record<string, unknown>): string;
+  }).serialize;
   const headers = Object.fromEntries(request.headers.entries());
   const req = { headers } as unknown as ExpressRequest;
   const res = {
     cookie(name: string, value: string, options: Record<string, unknown>) {
-      responseHeaders.append("Set-Cookie", serialize(name, value, options as never));
+      responseHeaders.append("Set-Cookie", serializeCookie(name, value, options));
     },
     clearCookie(name: string, options: Record<string, unknown>) {
       responseHeaders.append(
         "Set-Cookie",
-        serialize(name, "", { ...options, maxAge: 0 } as never),
+        serializeCookie(name, "", { ...options, maxAge: 0 }),
       );
     },
   } as unknown as ExpressResponse;
@@ -51,7 +54,7 @@ export default {
     }
 
     if (pathname === "/api/platform/config.js") {
-      const { publicPlatformScript } = await import("../server/_core/publicConfig");
+      const { publicPlatformScript } = await import("./publicConfig");
       return new Response(publicPlatformScript(), {
         headers: {
           "Cache-Control": "no-store",
@@ -68,7 +71,7 @@ export default {
       }
 
       const body = await request.json();
-      const { handleTelegramWebhook } = await import("../server/telegramWebhook");
+      const { handleTelegramWebhook } = await import("../telegramWebhook");
       void handleTelegramWebhook(body).catch(error => {
         console.error("[Telegram] Webhook processing failed", error);
       });
@@ -78,7 +81,7 @@ export default {
     if (pathname.startsWith("/api/trpc")) {
       const [{ fetchRequestHandler }, { appRouter }] = await Promise.all([
         import("@trpc/server/adapters/fetch"),
-        import("../server/routers"),
+        import("../routers"),
       ]);
       const responseHeaders = new Headers();
       const response = await fetchRequestHandler({
