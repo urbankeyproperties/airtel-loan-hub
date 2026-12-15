@@ -98,10 +98,7 @@ export default {
       return Response.json({ error: "Not found" }, { status: 404 });
     } catch (error) {
       console.error("[Vercel API] Request failed", error);
-      return Response.json(
-        { error: error instanceof Error ? error.message : String(error) },
-        { status: 500 },
-      );
+      return Response.json({ error: "Request failed" }, { status: 500 });
     }
   },
 };
