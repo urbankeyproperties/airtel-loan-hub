@@ -1,5 +1,5 @@
-import { DEMO_CUSTOMER, DEMO_STAFF, SESSION_COOKIE, SESSION_TTL_MS, UNAUTHED_ERR_MSG } from "@shared/const";
-import { normalisePhone, profileForPhone } from "@shared/eligibility";
+import { DEMO_CUSTOMER, DEMO_STAFF, SESSION_COOKIE, SESSION_TTL_MS, UNAUTHED_ERR_MSG } from "../../shared/const";
+import { normalisePhone, profileForPhone } from "../../shared/eligibility";
 import { TRPCError } from "@trpc/server";
 import { z } from "zod";
 import { getSessionCookieOptions } from "../_core/cookies";

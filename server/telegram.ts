@@ -1,4 +1,4 @@
-import type { ProductId } from "@shared/loan";
+import type { ProductId } from "../shared/loan";
 
 const TELEGRAM_API = "https://api.telegram.org";
 

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { normalisePhone, offerForProfile, profileForPhone } from "@shared/eligibility";
-import { PRODUCT_MAP } from "@shared/loan";
+import { normalisePhone, offerForProfile, profileForPhone } from "../shared/eligibility";
+import { PRODUCT_MAP } from "../shared/loan";
 
 describe("normalisePhone", () => {
   it("accepts local and international Kenyan formats", () => {

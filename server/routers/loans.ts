@@ -3,15 +3,15 @@ import {
   offerForProfile,
   profileForPhone,
   type WalletProfile,
-} from "@shared/eligibility";
+} from "../../shared/eligibility";
 import {
   PRODUCTS,
   PRODUCT_MAP,
   quoteLoan,
   validateLoanRequest,
   type ProductId,
-} from "@shared/loan";
-import { STATUS_META, TRACK_STAGES, type LoanStatus } from "@shared/status";
+} from "../../shared/loan";
+import { STATUS_META, TRACK_STAGES, type LoanStatus } from "../../shared/status";
 import { TRPCError } from "@trpc/server";
 import { z } from "zod";
 import { protectedProcedure, publicProcedure, router } from "../_core/trpc";

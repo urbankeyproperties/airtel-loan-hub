@@ -18,10 +18,10 @@ import {
   quoteLoan,
   validateLoanRequest,
   type ProductId,
-} from "@shared/loan";
-import { profileForPhone } from "@shared/eligibility";
-import type { GuestReviewState } from "@shared/guest";
-import { canTransition, type LoanStatus } from "@shared/status";
+} from "../shared/loan";
+import { profileForPhone } from "../shared/eligibility";
+import type { GuestReviewState } from "../shared/guest";
+import { canTransition, type LoanStatus } from "../shared/status";
 import { hashPin, type SessionUser } from "./auth";
 
 // The managed database closes a connection after about 340 seconds without

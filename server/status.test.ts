@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { canTransition, isOpenApplication, STATUS_META } from "@shared/status";
+import { canTransition, isOpenApplication, STATUS_META } from "../shared/status";
 import { generateReference } from "./db";
 import { hashPin, verifyPin } from "./auth";
 

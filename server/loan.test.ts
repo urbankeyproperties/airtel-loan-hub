@@ -6,7 +6,7 @@ import {
   installmentDueDate,
   quoteLoan,
   validateLoanRequest,
-} from "@shared/loan";
+} from "../shared/loan";
 
 describe("quoteLoan", () => {
   it("prices a Flex loan with flat interest and a service fee", () => {

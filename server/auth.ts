@@ -1,7 +1,7 @@
 import { randomBytes, scryptSync, timingSafeEqual } from "node:crypto";
 import { parse as parseCookie } from "cookie";
 import type { Request } from "express";
-import { SESSION_COOKIE } from "@shared/const";
+import { SESSION_COOKIE } from "../shared/const";
 
 const KEY_LENGTH = 32;
 

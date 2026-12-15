@@ -1,4 +1,4 @@
-import { STATUS_META, type LoanStatus } from "@shared/status";
+import { STATUS_META, type LoanStatus } from "../../shared/status";
 import { TRPCError } from "@trpc/server";
 import { z } from "zod";
 import { staffProcedure, router } from "../_core/trpc";

@@ -3,8 +3,8 @@
  * schema is migrated. Safe to run repeatedly: it exits when the staff account
  * already exists.
  */
-import { DEMO_CUSTOMER, DEMO_STAFF } from "@shared/const";
-import { profileForPhone } from "@shared/eligibility";
+import { DEMO_CUSTOMER, DEMO_STAFF } from "../shared/const";
+import { profileForPhone } from "../shared/eligibility";
 import { hashPin } from "./auth";
 import {
   createApplication,
@@ -20,7 +20,7 @@ import {
 import { applications, users } from "../drizzle/schema";
 import { eq } from "drizzle-orm";
 import type { NewDocumentInput } from "./db";
-import type { ProductId } from "@shared/loan";
+import type { ProductId } from "../shared/loan";
 
 function sampleDocument(kind: "national_id_front" | "selfie", name: string, id: string): NewDocumentInput {
   const title = kind === "selfie" ? "Live selfie" : "National ID";
